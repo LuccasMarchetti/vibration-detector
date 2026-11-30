@@ -123,11 +123,11 @@ menu "Vibration Node (2 mancais)"
             bool "Usar a rede CAN"
             default y
         config VIB_PIN_CAN_TX
-            int "GPIO TX -> pino D/TXD do transceiver (SN65HVD230)"
+            int "GPIO TX -> pino TXD do transceiver (TJA1051)"
             depends on VIB_CAN_ENABLE
             default 21
         config VIB_PIN_CAN_RX
-            int "GPIO RX <- pino R/RXD do transceiver"
+            int "GPIO RX <- pino RXD do transceiver (1 kOhm em serie)"
             depends on VIB_CAN_ENABLE
             default 22
         config VIB_CAN_BITRATE
@@ -135,8 +135,8 @@ menu "Vibration Node (2 mancais)"
             depends on VIB_CAN_ENABLE
             default 500000
             help
-                500 kbit/s e o padrao do esp32_stepper. Todos os nos e a ponte
-                USB-CAN precisam usar a mesma taxa.
+                500 kbit/s, o mesmo CAN_BITRATE do controlador do brushless.
+                Todos os nos e a ponte precisam usar a mesma taxa.
         config VIB_CAN_BASE_ID
             hex "ID base (11 bits) dos frames da vibracao"
             depends on VIB_CAN_ENABLE
@@ -144,8 +144,8 @@ menu "Vibration Node (2 mancais)"
             default 0x300
             help
                 Usa base+0x0 e base+0x1 (STATUS dos mancais 1 e 2), base+0xE e
-                base+0xF (stream de dados/comandos). Nao pode coincidir com IDs de
-                outros nos (motor de passo/BLDC).
+                base+0xF (stream de dados/comandos). Nao pode coincidir com os IDs
+                do controlador do brushless (0x100-0x142).
         config VIB_CAN_STATUS_PERIOD_MS
             int "Periodo dos frames de STATUS (ms)"
             depends on VIB_CAN_ENABLE

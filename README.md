@@ -51,7 +51,7 @@ pontilhada onde termina a banda útil de cada sensor. Acima dessa linha, as ampl
 - 1× ESP32 DevKitC (WROOM-32), 2× módulo de acelerômetro (LSM6DS3, ICM-20948 ou BMI160; use o **mesmo
   modelo** nos dois), 2 cabos de 8 vias com conector (JST-XH ou RJ45, ver [`docs/PINAGEM.md`](docs/PINAGEM.md)),
   1 cabo USB **de dados**.
-- Para a rede CAN: 1× módulo transceiver **SN65HVD230** (3,3 V) e uma ponte USB-CAN no PC
+- Para a rede CAN: 1× módulo transceiver **WCMCU-1051 (TJA1051)**, o mesmo do controlador do brushless
   (ver [`docs/CAN.md`](docs/CAN.md)).
 - PC com Windows, Linux ou macOS e Python 3.10 ou mais novo.
 - Monte a fiação conforme [`docs/PINAGEM.md`](docs/PINAGEM.md). O sensor ligado no **CS1 (GPIO5)** é o

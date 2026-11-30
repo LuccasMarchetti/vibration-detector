@@ -3,7 +3,7 @@
 **Um ESP32** fica numa caixinha separada e atende **os dois mancais**. Cada acelerômetro vai preso no seu
 mancal e se liga ao ESP32 por um cabo de 8 vias. Os dois sensores dividem o barramento SPI
 (SCLK/MOSI/MISO); cada um tem o seu **CS** e o seu **INT**. O ESP32 fala com o PC pela USB e/ou pela
-rede CAN (transceiver SN65HVD230).
+rede CAN (transceiver TJA1051, o mesmo do controlador do brushless).
 
 ```
   MANCAL 1                                    CAIXA DO ESP32                                   MANCAL 2
@@ -11,7 +11,7 @@ rede CAN (transceiver SN65HVD230).
  │ LSM6DS3  ├─────────────────────────┤ J1                        J2 ├─────────────────────────┤ LSM6DS3  │
  └──────────┘                         │          ESP32 DevKitC        │                         └──────────┘
                                       │                               │
-                                      │  GPIO21/22 ── SN65HVD230 ── J3 ├── CAN H / CAN L / GND ──► rede CAN
+                                      │  GPIO21/22 ── TJA1051 ───── J3 ├── CAN H / CAN L / GND ──► rede CAN
                                       │  GPIO25 buzzer · GPIO26 parada │                           (motor, ponte USB-CAN)
                                       │  USB ── PC (gravar firmware,   │
                                       │          baseline, dados brutos)│
@@ -29,8 +29,8 @@ rede CAN (transceiver SN65HVD230).
 | INT mancal 1 | **4** | INT1 do sensor 1 | |
 | CS mancal 2 | **32** | CS do sensor 2 | |
 | INT mancal 2 | **33** | INT1 do sensor 2 | |
-| CAN TX | **21** | D / TXD do SN65HVD230 | |
-| CAN RX | **22** | R / RXD do SN65HVD230 | |
+| CAN TX | **21** | TXD do transceiver (TJA1051) | |
+| CAN RX | **22** | RXD do transceiver | resistor de 1 kΩ em série |
 | Buzzer | **25** | buzzer (+) | opcional (`-1` no menuconfig desativa) |
 | Saída de parada | **26** | IN do módulo relé / optoacoplador | opcional, **desabilitada por padrão** |
 | Reconhecer / rearmar | **0** | botão BOOT da placa | |
@@ -109,17 +109,20 @@ epóxi/cianoacrilato), e não o tamanho exato.
 Pinos do GY-LSM6DS3: VCC, GND, SCL, SDA, SDO/SA0, CS, INT1, INT2. Ele tem regulador, então aceita
 3,3 V ou 5 V no VCC; use **3,3 V** do ESP32.
 
-## Transceiver CAN (SN65HVD230)
+## Transceiver CAN (TJA1051, módulo WCMCU-1051 — o mesmo do controlador do brushless)
 
-| SN65HVD230 | Liga em |
+| WCMCU-1051 | Liga em |
 |------------|---------|
-| 3V3 | 3V3 do ESP32 |
+| VCC | **5 V** (pino 5V/VIN do DevKit) |
+| VIO | **3V3** do ESP32 |
+| S | GND (modo normal) |
 | GND | GND |
-| D / TXD / CTX | GPIO21 |
-| R / RXD / CRX | GPIO22 |
+| TXD | GPIO21 |
+| RXD | GPIO22, **com resistor de 1 kΩ em série** (proteção: o ESP32 não tolera 5 V) |
 | CANH / CANL | par trançado da rede CAN |
 
-Detalhes da rede (terminação de 120 Ω, cabos, IDs, ponte USB-CAN) em [`CAN.md`](CAN.md).
+O módulo não tem resistor de terminação. Ver [`CAN.md`](CAN.md) (terminação, IDs, ponte). O SN65HVD230
+(3,3 V) também funciona, ligado em 3V3/GND/GPIO21/GPIO22.
 
 ## Alarme local: buzzer, saída de parada e botão (opcional)
 

@@ -1,5 +1,5 @@
 /*
- * can_link.c — comunicacao pela rede CAN (TWAI do ESP32 + transceiver SN65HVD230, Core 0).
+ * can_link.c — comunicacao pela rede CAN (TWAI do ESP32 + transceiver TJA1051, Core 0).
  *
  * A CAN classica (500 kbit/s) carrega no maximo ~30 kB/s de dados, e os 2 sensores
  * geram ~80 kB/s: as amostras brutas continuas NAO cabem. Por isso, pela CAN vao:
@@ -310,7 +310,11 @@ esp_err_t can_link_start(void)
             .bus_off_indicator = -1,
         },
         .bit_timing = {.bitrate = CONFIG_VIB_CAN_BITRATE},
-        .fail_retry_cnt = 10, /* sem nenhum outro no na rede (sem ACK) o frame desiste */
+        /* -1 = retransmite ate receber ACK. No ESP32 classico QUALQUER valor finito liga o
+         * modo single-shot (twai_hal_v1.c: .ss = retry_cnt != -1): o frame seria perdido ao
+         * perder a arbitragem para o trafego do motor. Sem nenhum outro no na rede, os slots
+         * enchem e can_send() descarta os frames novos depois do tempo de espera. */
+        .fail_retry_cnt = -1,
         .tx_queue_depth = SLOTS,
     };
     esp_err_t err = twai_new_node_onchip(&cfg, &s_can);

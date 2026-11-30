@@ -3,22 +3,27 @@
 O ESP32 tem um controlador CAN embutido (TWAI, CAN 2.0 clássica). Falta só o **transceiver**, que
 converte os níveis lógicos de 3,3 V para o par diferencial CANH/CANL.
 
-## Transceiver recomendado: SN65HVD230 (módulo “VP230”)
+## Transceiver: o mesmo do controlador do brushless (TJA1051, módulo WCMCU-1051)
 
-| | SN65HVD230 | TJA1051T/3 | MCP2515 + TJA1050 (módulo azul comum) |
+A rede é compartilhada com o `brushlessDCController` (branches `general_refactor` / `hardware`), que usa o
+**TJA1051** no módulo **WCMCU-1051** (Usinainfo 5448, 21 × 14,5 mm). Use o **mesmo módulo** no nó de
+vibração: a rede fica uniforme e as peças de reposição são as mesmas.
+
+| | TJA1051 (WCMCU-1051) — **recomendado** | SN65HVD230 (módulo “VP230”) | MCP2515 + TJA1050 (módulo azul) |
 |---|---|---|---|
-| Alimentação | **3,3 V** (a mesma do ESP32) | 5 V, com pino VIO para lógica de 3,3 V | 5 V |
-| Liga direto no ESP32? | **sim** | sim (VIO = 3,3 V), mas precisa de 5 V na placa | **não serve**: é um controlador CAN externo via SPI, desnecessário no ESP32 (que já tem TWAI); o TJA1050 é só 5 V |
-| Taxa | até 1 Mbit/s | até 5 Mbit/s | — |
-| No Brasil | **módulo pronto** na Usinainfo, MakerHero, Eletrogate e Mercado Livre (~R$ 10–30) | mais comum avulso (importado) | muito comum, mas não é o que você quer |
+| Alimentação | **VCC = 5 V**, **VIO = 3,3 V** (lógica do ESP32) | 3,3 V | 5 V |
+| Liga direto no ESP32? | sim, com VIO no 3V3 (S = GND) | sim | **não serve**: controlador externo via SPI; o ESP32 já tem TWAI |
+| Terminação no módulo | **não tem** | geralmente tem 120 Ω (confira) | — |
+| No Brasil | Usinainfo | Usinainfo, MakerHero, Eletrogate, Mercado Livre | — |
 
-**Use o SN65HVD230.** Ele roda nos 3,3 V do ESP32, não precisa de conversor de nível e é o mais fácil
-de achar já montado em módulo. Ponha o mesmo transceiver no nó do motor de passo/BLDC: assim a rede
-inteira fica igual e mais fácil de diagnosticar.
+Ligação do WCMCU-1051, igual à do controlador do brushless:
+- **VCC = 5 V**: pino 5V/VIN do DevKit, que vem da USB ou da fonte;
+- **VIO = 3V3**; **S = GND** (modo normal);
+- **TXD ← GPIO21**, **RXD → GPIO22**, com um **resistor de 1 kΩ em série no RXD**. A documentação do
+  brushless recomenda isso como proteção, caso o VIO fique em 5 V por engano: **o ESP32 não tolera 5 V**.
 
-Para ambientes com muito ruído, como perto de inversores de BLDC com cabos longos, uma opção é um
-transceiver **isolado** (ISO1042, ADM3053), que corta laços de terra. Ele é importado e mais caro; use se
-aparecerem erros na rede (o contador de erros do `candump`/SavvyCAN ajuda a ver).
+O SN65HVD230 também funciona na mesma rede; transceivers de 3,3 V e de 5 V convivem no mesmo
+barramento. Ele é uma alternativa se não houver 5 V na caixa do ESP32.
 
 ## Fiação da rede
 
@@ -31,10 +36,11 @@ aparecerem erros na rede (o contador de erros do `candump`/SavvyCAN ajuda a ver)
 - **Topologia em barramento** (linha), não em estrela.
 - **Um resistor de 120 Ω em cada uma das duas pontas** da linha, e só nelas. Com tudo desligado, a
   resistência medida entre CANH e CANL deve dar ~60 Ω.
-- Muitos módulos SN65HVD230 já vêm com um resistor de 120 Ω soldado. Com o módulo solto, meça entre
-  CANH e CANL: se der ~120 Ω, ele tem. **Tire (dessolde) o resistor dos nós que não estão nas pontas.**
+- O WCMCU-1051 **não tem** resistor de terminação: as placas do brushless têm 120 Ω com jumper (JP1).
+  Se o nó de vibração ficar numa ponta da rede, ponha 120 Ω entre CANH e CANL nele e **abra o JP1** da
+  placa que deixou de ser ponta. Se usar SN65HVD230, confira se o módulo já tem o resistor.
 - Use par trançado para CANH/CANL; um par de cabo de rede serve bem. Leve também o **GND** entre os nós.
-- **Mesma taxa em todos os nós e na ponte.** O padrão aqui é 500 kbit/s, o mesmo do `esp32_stepper`.
+- **Mesma taxa em todos os nós e na ponte.** 500 kbit/s, o mesmo do controlador do brushless (`CAN_BITRATE`).
 
 ## IDs usados pela vibração
 
@@ -64,42 +70,34 @@ do PC é o mesmo. A descrição para ferramentas (SavvyCAN, cantools, Vector) es
 | 6 | maior desvio da baseline, int8 | dB |
 | 7 | maior curtose entre os eixos, uint8 | 0,1 por bit |
 
-### Integração com o driver do motor (`esp32_stepper`)
+### Convivência com o controlador do brushless
 
-O driver do motor pode **ler o STATUS e parar sozinho**, sem fio de parada extra: basta tratar o ID
-0x300/0x301. Por exemplo, no callback de recepção do `TwaiDriver`:
+O `brushlessDCController` (branches `general_refactor`, `general_refactor-ai-context` e `hardware`) já
+define o protocolo CAN dele (`docs/obsidian/specs/Protocolo CAN.md`): 500 kbit/s e IDs **0x100–0x142**
+(`CAN_ID_BASE` 0x100: emergência 0x100, heartbeats 0x110/0x111, comandos e respostas de texto
+0x120/0x121, log 0x130, telemetria 0x140–0x142). A vibração usa **0x300–0x30F**: **não há colisão**, e os
+frames do motor têm prioridade maior (IDs menores).
 
-```cpp
-// Parada por vibração: estado 2 (PARADA) em qualquer mancal.
-// Opcional: tratar também a FALTA de frames (> 0,5 s) como falha do monitor.
-if ((frame.id == 0x300 || frame.id == 0x301) && frame.length == 8) {
-    const uint8_t state = frame.data[0];
-    if (state == 2) {
-        stepper.emergencyStop();   // função equivalente do seu driver
-    }
-}
-```
-
-Sugestão de faixas de ID para a rede toda, para não haver colisão (o `esp32_stepper` ainda não define IDs):
-
-| Faixa | Uso sugerido |
-|-------|--------------|
-| 0x000–0x0FF | emergência / comandos de altíssima prioridade |
-| 0x100–0x1FF | motor de passo / BLDC (comandos e telemetria) |
+| Faixa | Quem usa |
+|-------|----------|
+| 0x100–0x142 | controlador do brushless e a ponte dele |
 | **0x300–0x30F** | **vibração (este projeto)** |
-| 0x700–0x7FF | diagnóstico / ponte |
 
-#### Dois pontos de atenção no `TwaiDriver` do `esp32_stepper`
+**Parada do motor por vibração pela rede:** hoje o controlador do brushless não lê os IDs da vibração.
+Para ele parar sozinho com um alarme, bastaria tratar 0x300/0x301 no despacho por ID do `CanLink`
+(estado = byte 0; 2 = PARADA). Seria o mesmo tratamento do frame de emergência, que ele já tem.
+Alternativa sem mexer no controlador: a saída física de parada do ESP32 (GPIO26) ligada à entrada de
+habilitação do inversor.
 
-Encontrei estes dois pontos ao comparar com a API do ESP-IDF 6.1, que é a usada aqui:
-1. **Recepção:** ele chama `twai_node_receive()`, que não existe no 6.1. A recepção é por callback
-   (`on_rx_done` + `twai_node_receive_from_isr()`), como em `firmware/main/can_link.c` e nos exemplos
-   oficiais do IDF.
-2. **Transmissão:** o `twai_frame_t` e os dados são variáveis locais do laço da `txTaskWorker`. O
-   `twai_node_transmit()` guarda o **ponteiro** do frame quando o hardware está ocupado; a documentação
-   do IDF diz que frame e buffer devem continuar válidos até o fim da transmissão. Com a rede carregada,
-   isso troca os dados dos frames. Veja a solução com um anel de *slots* em `can_link.c`. Além disso,
-   o campo do tamanho é `header.dlc`, e não `dlc`.
+> Não use o ID de emergência do brushless (0x100) a partir do nó de vibração: dois nós transmitindo o
+> mesmo ID com dados diferentes ao mesmo tempo causam erro de bit no barramento.
+
+O driver TWAI do controlador do brushless já trata os dois pontos delicados do ESP-IDF 6, e este
+firmware faz igual:
+- **frames em voo:** o `twai_node_transmit()` guarda o ponteiro do frame, então a transmissão usa um
+  pool de *slots* liberados no `on_tx_done`;
+- **retransmissão:** `fail_retry_cnt = -1`, porque no ESP32 clássico qualquer valor finito vira
+  single-shot.
 
 ## Quanto da rede a vibração ocupa (500 kbit/s)
 
@@ -121,9 +119,27 @@ aumente `--snapshot-period` ou baixe `VIB_CAN_SNAPSHOT_FPS`.
 
 ## Ponte USB-CAN no PC
 
-O `vibmon` usa o **python-can**, que suporta a maioria das pontes. A mesma ponte serve ao motor e à
-vibração, desde que ambos os programas não abram a ponte ao mesmo tempo. No Linux com SocketCAN
-(`can0`), vários programas podem usar a rede juntos.
+### A ponte do brushless (`bridge/`)
+
+A ponte do controlador do brushless é um ESP32 com TJA1051 e firmware próprio. Ela é um **console de
+texto**: cada linha digitada na USB vira comando para o controlador, e as respostas, logs e telemetria
+dele voltam como texto. Ela **não repassa frames CAN brutos** para o PC, então o `vibmon` não consegue
+usá-la como está. Os frames da vibração (0x300–0x30F) chegam até ela, mas são ignorados.
+
+Para usar uma única ponte para os dois projetos, há duas opções:
+1. **Modo “slcan” na ponte do brushless** (recomendado): um comando local, por exemplo `!slcan`, que passa
+   a ponte para o protocolo slcan/Lawicel. Esse protocolo é texto simples, suportado pelo python-can, pelo
+   SavvyCAN e pelo Linux (`slcand`). Aí o `vibmon` usa `--can slcan:COM5`, e as ferramentas de CAN em geral
+   também passam a enxergar a rede.
+2. **Repassar só os frames da vibração** num formato próprio pela USB da ponte. Dá menos trabalho na
+   ponte, mas exige um leitor específico no `vibmon`.
+
+Enquanto isso, o `vibmon` funciona com uma ponte USB-CAN comum ou com o ESP32 de vibração direto na USB.
+
+### Pontes comuns suportadas
+
+O `vibmon` usa o **python-can**, que suporta a maioria das pontes. No Linux com SocketCAN (`can0`), vários
+programas podem usar a rede ao mesmo tempo.
 
 | Ponte | Opção do vibmon | Observação |
 |-------|-----------------|------------|
