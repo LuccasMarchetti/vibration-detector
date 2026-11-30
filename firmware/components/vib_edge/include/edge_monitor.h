@@ -35,9 +35,15 @@ void edge_monitor_set_sensor(int ch, float odr_hz, float g_per_lsb);
  * gap = true quando houve perda de amostras (overrun). */
 void edge_monitor_feed(int ch, const int16_t *xyz, uint32_t n, uint64_t t_us, bool gap);
 
-/* Funcao chamada (na task de DSP) a cada resultado novo. Ate 2 funcoes (USB e CAN). */
-typedef void (*edge_result_cb_t)(uint8_t node, const vib_edge_metrics_t *m);
+/* Funcao chamada (na task de DSP) a cada resultado novo. Ate 2 funcoes (USB e CAN).
+ * spectrum: payload de um pacote VIB_PKT_SPECTRUM (cabecalho + dB), ou NULL quando
+ * esta janela nao gerou espectro (ver edge_monitor_spectrum_every). */
+typedef void (*edge_result_cb_t)(uint8_t node, const vib_edge_metrics_t *m, const uint8_t *spectrum,
+                                 uint16_t spectrum_len);
 void edge_monitor_on_result(edge_result_cb_t cb);
+
+/* Gera o espectro de cada mancal a cada period_ms (0 = nunca), reduzido por decim (1, 2 ou 4). */
+void edge_monitor_spectrum_every(uint32_t period_ms, int decim);
 
 /* Ultimo resultado de um mancal (node 1/2). Retorna false se o canal esta
  * sem dados (sensor ausente/parado ou analise desligada): estado FALHA. */

@@ -174,9 +174,10 @@ Sem argumentos, o `vibmon` tenta encontrar a porta sozinho (`python -m vibmon`).
 python -m vibmon --can slcan:COM5
 ```
 
-Pela CAN chegam continuamente os resultados calculados pelo ESP32, e o sinal no tempo e a FFT do PC vêm
-de *snapshots* de 2048 amostras, pedidos a cada ~2 s, alternando os mancais. Os dados brutos contínuos
-de ~80 kB/s não cabem na rede CAN; para gravar baseline, use a USB.
+Pela CAN, o ESP32 manda os indicadores (RMS, curtose, frequência dominante, alarmes) e o **espectro
+completo** que ele mesmo calcula: 3 eixos, 512 raias até 3,3 kHz, 1×/s por mancal. Isso ocupa ~14 % da
+rede. O sinal no tempo aparece quando você clica em **Snapshot (sinal bruto)**. Os dados brutos
+contínuos (~80 kB/s) não cabem na rede CAN, nem a 1 Mbit/s; para gravar baseline, use a USB.
 
 **Na janela:**
 

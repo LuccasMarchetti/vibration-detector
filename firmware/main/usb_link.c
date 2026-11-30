@@ -79,8 +79,10 @@ static void send_status(int ch)
 }
 
 /* Resultado novo da analise (chamado na task de DSP): so enfileira. */
-static void on_result(uint8_t node, const vib_edge_metrics_t *m)
+static void on_result(uint8_t node, const vib_edge_metrics_t *m, const uint8_t *spectrum, uint16_t spec_len)
 {
+    (void)spectrum; /* pela USB o PC ja recebe o sinal bruto e faz a propria FFT */
+    (void)spec_len;
     metrics_msg_t msg = {.node = node, .m = *m};
     xQueueSend(s_metrics_q, &msg, 0); /* fila cheia: descarta */
 }

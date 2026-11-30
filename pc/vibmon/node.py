@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .protocol import (FLAG_BLOCK_DROP, FLAG_FIFO_OVERRUN, NODE_NAMES, PKT_ACK, PKT_CONFIG, PKT_DATA, PKT_METRICS,
-                       PKT_STATUS, Packet)
+                       PKT_SPECTRUM, PKT_STATUS, Packet)
 from .sensors import SENSORS, sensor_name
 
 
@@ -46,6 +46,8 @@ class NodeState:
         self.stats = LinkStats()
         self.edge = None              # ultimo edge.EdgeMetrics recebido do ESP32
         self.can_status = None        # ultimo canbus.CanStatus (frame de 8 bytes da rede CAN)
+        self.edge_spectrum = None     # ultimo edge.EdgeSpectrum (espectro calculado no ESP32)
+        self.edge_spectrum_rx = 0.0
         self.snapshot_mode = False    # dados chegam em snapshots (CAN): lacunas sao esperadas
         self.edge_rx = 0.0
         self.replies: deque[Packet] = deque(maxlen=20)  # ACK / CONFIG do ESP32
@@ -75,6 +77,12 @@ class NodeState:
 
             self.edge = EdgeMetrics.from_bytes(pkt.payload)
             self.edge_rx = time.monotonic()
+            return
+        if pkt.type == PKT_SPECTRUM:
+            from .edge import EdgeSpectrum
+
+            self.edge_spectrum = EdgeSpectrum.from_bytes(pkt.payload)
+            self.edge_spectrum_rx = time.monotonic()
             return
         if pkt.type in (PKT_ACK, PKT_CONFIG):
             self.replies.append(pkt)

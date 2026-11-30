@@ -158,14 +158,33 @@ menu "Vibration Node (2 mancais)"
             help
                 A analise gera ~6,5 resultados/s por mancal (108 bytes cada).
                 Com N = 2: ~3 resultados/s por mancal, ~3 % da rede a 500 kbit/s.
-        config VIB_CAN_SNAPSHOT_FPS
-            int "Frames/s ao enviar um snapshot de amostras brutas"
+        config VIB_CAN_SPECTRUM_PERIOD_MS
+            int "Periodo do espectro completo de cada mancal (ms, 0 = desligado)"
+            depends on VIB_CAN_ENABLE
+            default 1000
+            help
+                O ESP32 envia o espectro de amplitude dos 3 eixos (o mesmo da FFT
+                dos alarmes). Com 512 raias: ~200 frames por espectro; 1x/s por
+                mancal ocupa ~10 % da rede a 500 kbit/s.
+        config VIB_CAN_SPECTRUM_DECIM
+            int "Reducao do espectro (1 = 1024 raias, 2 = 512, 4 = 256)"
+            depends on VIB_CAN_ENABLE
+            range 1 4
+            default 2
+            help
+                Com janela de 2048 amostras a 6660 Hz: 1 = 3,3 Hz por raia,
+                2 = 6,5 Hz, 4 = 13 Hz. Cada raia guarda o MAIOR valor do grupo
+                (nenhum pico some). Use 1, 2 ou 4.
+        config VIB_CAN_PIPE_FPS
+            int "Frames/s para espectros e snapshots"
             depends on VIB_CAN_ENABLE
             range 100 3000
-            default 800
+            default 1000
             help
-                Um snapshot de 2048 amostras tem ~1540 frames. A 800 frames/s leva
-                ~2 s e ocupa ~22 % da rede a 500 kbit/s enquanto dura.
+                Espectros e snapshots (2048 amostras brutas, ~1540 frames, sob
+                demanda) saem aos poucos, ate este total de frames/s, para nao
+                ocupar a rede de uma vez. 1000 frames/s = ~25 % da rede a
+                500 kbit/s enquanto houver algo para enviar.
     endmenu
 
     menu "Link USB-Serial"

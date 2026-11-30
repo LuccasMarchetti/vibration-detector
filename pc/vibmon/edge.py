@@ -201,6 +201,33 @@ class EdgeMetrics:
         return RULES[self.trip_rule] if self.trip_rule < len(RULES) else ""
 
 
+SPECTRUM_HDR = struct.Struct("<IfHHBB2xff")  # vib_edge_spectrum_hdr_t (24 bytes)
+assert SPECTRUM_HDR.size == 24
+
+
+@dataclass
+class EdgeSpectrum:
+    """Espectro de amplitude calculado no ESP32 (pacote SPECTRUM)."""
+    window_seq: int
+    fs_hz: float
+    n_window: int
+    decim: int
+    window: str
+    freqs: "np.ndarray"          # Hz, centro de cada raia (grupo de "decim" raias da FFT)
+    amp: dict                    # eixo -> amplitude de pico (g)
+
+    @classmethod
+    def from_bytes(cls, b: bytes) -> "EdgeSpectrum":
+        import numpy as np
+
+        seq, fs, n, nb, decim, wt, db_min, db_step = SPECTRUM_HDR.unpack_from(b)
+        codes = np.frombuffer(b, dtype=np.uint8, count=3 * nb, offset=SPECTRUM_HDR.size).reshape(3, nb)
+        amp = 10 ** ((db_min + codes.astype(np.float64) * db_step) / 20)
+        freqs = (np.arange(nb) * decim + (decim - 1) / 2) * fs / n  # centro de cada grupo de raias
+        wname = {i: k for k, i in WINDOWS.items()}.get(wt, "?")
+        return cls(seq, fs, n, decim, wname, freqs, dict(zip("xyz", amp)))
+
+
 def command(cmd: int, node_id: int = 0, payload: bytes = b"", seq: int = 0) -> bytes:
     """Pacote de comando PC -> ESP32 (mesmo cabecalho/CRC dos dados)."""
     return encode_packet(cmd, node_id, payload, seq=seq, full_scale_g=0, odr_hz=0, sensor_type=0)

@@ -53,10 +53,24 @@ o ID, maior a prioridade.
 | **0x301** | ESP32 → todos | **STATUS do mancal 2** |
 | 0x30C | ESP32 → PC | STREAM: resultados da FFT no ESP32 (METRICS), STATUS de diagnóstico, respostas |
 | 0x30D | PC → ESP32 | comandos (configuração, baseline, rearme, snapshot...) |
-| 0x30F | ESP32 → PC | BULK: snapshots de 2048 amostras brutas (prioridade mais baixa da faixa) |
+| 0x30E | ESP32 → PC | SPECTRUM: **espectro completo calculado no ESP32** (3 eixos, 512 raias), ~1×/s por mancal |
+| 0x30F | ESP32 → PC | BULK: snapshots de 2048 amostras brutas, **sob demanda** (prioridade mais baixa da faixa) |
 
-O STREAM e o BULK carregam os mesmos pacotes da USB, quebrados em pedaços de 8 bytes, então o software
-do PC é o mesmo. A descrição para ferramentas (SavvyCAN, cantools, Vector) está em
+O STREAM, o SPECTRUM e o BULK carregam os mesmos pacotes da USB, quebrados em pedaços de 8 bytes, então o
+software do PC é o mesmo.
+
+### Espectro (0x30E)
+
+O ESP32 já faz a FFT de cada mancal ~6,5 vezes por segundo para os alarmes. Uma vez por segundo, ele
+envia o espectro de amplitude dos 3 eixos dessa mesma FFT:
+- **conteúdo:** 512 raias de 0 a ~3,3 kHz, ou seja ~6,5 Hz por raia, com janela de 2048 amostras a 6660 Hz;
+- **escala:** dB com passo de 0,5 dB, de −104 a +23,5 dB re 1 g;
+- **redução:** ao juntar duas raias da FFT numa, fica o **maior** valor, para nenhum pico sumir;
+- **tamanho:** ~1,6 KB, ou ~200 frames por espectro;
+- **ritmo:** os dois mancais saem defasados em meio segundo.
+
+Opções no menuconfig: `VIB_CAN_SPECTRUM_PERIOD_MS` (período) e `VIB_CAN_SPECTRUM_DECIM`. Com `DECIM = 1`
+são 1024 raias de 3,3 Hz, e a ocupação de rede do espectro dobra. A descrição para ferramentas (SavvyCAN, cantools, Vector) está em
 [`vibration.dbc`](vibration.dbc).
 
 ### Frame de STATUS (0x300 / 0x301)
@@ -110,12 +124,19 @@ contínuas vão só pela USB, e pela CAN vão os resultados e snapshots.
 | STATUS dos 2 mancais (10 Hz) | 20 | 0,5 % |
 | resultados da FFT (1 de cada 2, `VIB_CAN_METRICS_DIV`) | ~110 | ~3 % |
 | diagnóstico (1 Hz) | 14 | 0,4 % |
-| **subtotal, sempre** | **~145** | **~4 %** |
-| snapshot de 2048 amostras, enquanto dura (~2 s, `VIB_CAN_SNAPSHOT_FPS` = 800) | 800 | ~20 % |
+| espectro completo dos 2 mancais (512 raias, 1×/s cada) | ~400 | ~10 % |
+| **total, sempre** | **~545** | **~14 %** |
+| snapshot de 2048 amostras brutas, só quando pedido (~1540 frames) | até 1000, por ~1,5 s | até ~25 % enquanto dura |
 
-Com o PC pedindo snapshots sem parar (padrão do `vibmon --can`, alternando os mancais), a vibração
-ocupa ~25 % da rede. Sobram ~75 % para o motor, com prioridade maior (IDs menores). Para usar menos,
-aumente `--snapshot-period` ou baixe `VIB_CAN_SNAPSHOT_FPS`.
+Sobram ~85 % da rede para o motor, que tem prioridade maior (IDs menores). Os snapshots saem pelo botão
+**Snapshot (sinal bruto)** da GUI ou, se quiser automático, com `--snapshot-period S`.
+
+### E se subir para 1 Mbit/s?
+
+Dá: o ESP32, o TJA1051 e o controlador do brushless (`CAN_BITRATE`) suportam. Mas **todos os nós e a
+ponte** precisam mudar juntos, e o comprimento total do cabo cai para ~25–40 m. A capacidade dobra para
+~60 kB/s, o que **ainda não cabe** os ~80 kB/s de amostras brutas dos dois sensores. Com o espectro vindo
+pronto do ESP32, 500 kbit/s sobra.
 
 ## Ponte USB-CAN no PC
 
@@ -164,6 +185,6 @@ Teste sem hardware (rede CAN virtual dentro do PC, mesmo protocolo e mesmos IDs)
 python -m vibmon --simulate --sim-link can
 ```
 
-Pela CAN, a GUI mostra o sinal no tempo e a FFT a partir dos snapshots (2048 amostras, a cada ~2 s por
-mancal). Os resultados calculados pelo ESP32 chegam continuamente. **Para gravar baseline e dados
-contínuos, ligue o ESP32 na USB.**
+Pela CAN, a GUI mostra os indicadores e o **espectro calculados pelo ESP32**, atualizados
+continuamente. O sinal no tempo aparece quando você pede um snapshot. **Para gravar baseline e dados
+brutos contínuos, ligue o ESP32 na USB.**

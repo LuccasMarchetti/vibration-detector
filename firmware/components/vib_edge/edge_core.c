@@ -62,6 +62,12 @@ int edge_core_init(edge_core_t *c, int n, int window_type, void *mem)
     return edge_core_bind(c, n, window_type, mem);
 }
 
+void edge_core_request_spectrum(edge_core_t *c, uint8_t *db, int decim)
+{
+    c->spec_db = db;
+    c->spec_decim = decim < 1 ? 1 : decim;
+}
+
 void edge_core_reset_alarm(edge_core_t *c)
 {
     c->latched = 0;
@@ -231,6 +237,23 @@ void edge_core_analyze(edge_core_t *c, const int16_t *xyz, float g_per_lsb, floa
         out->dom_hz[a] = f;
         out->dom_amp[a] = amp_b;
 
+        /* espectro pedido (1 byte por raia, maior valor de cada grupo de 'decim' raias) */
+        if (c->spec_db) {
+            const int decim = c->spec_decim, nb = edge_spectrum_bins(n, decim);
+            uint8_t *dst = c->spec_db + (size_t)a * nb;
+            for (int j = 0; j < nb; j++) {
+                float best = 0.0f;
+                for (int k = j * decim; k < (j + 1) * decim; k++) {
+                    if (pw[k] > best) best = pw[k];
+                }
+                /* amplitude de pico = 2|X|/s1 (raia 0 pela metade), igual ao PC */
+                float amp = sqrtf(best) * amp_k * (j == 0 && decim == 1 ? 0.5f : 1.0f);
+                float db = 20.0f * log10f(amp + 1e-12f);
+                float code = (db - EDGE_SPEC_DB_MIN) / EDGE_SPEC_DB_STEP + 0.5f;
+                dst[j] = (uint8_t)(code <= 0.0f ? 0 : code >= 255.0f ? 255 : (int)code);
+            }
+        }
+
         /* potencia por raia (g^2), como dsp.spectrum().power */
         for (int k = 0; k <= m; k++) {
             pw[k] *= pw_k * ((k == 0 || k == m) ? 0.5f : 1.0f);
@@ -255,6 +278,7 @@ void edge_core_analyze(edge_core_t *c, const int16_t *xyz, float g_per_lsb, floa
         }
     }
 
+    c->spec_db = NULL; /* pedido atendido */
     out->overall_rms = sqrtf(overall2);
     for (int b = 0; b < VIB_EDGE_MAX_BANDS; b++) {
         out->band_rms[b] = sqrtf(band_pw[b]);

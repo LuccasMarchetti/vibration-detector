@@ -60,6 +60,7 @@ typedef struct {
     volatile int64_t last_us;      /* quando saiu o ultimo resultado */
     volatile uint8_t state;
     volatile bool reset_req;
+    int64_t next_spec_us;          /* proximo espectro deste canal */
 } channel_t;
 
 static channel_t s_ch[EDGE_CHANNELS];
@@ -68,6 +69,10 @@ static TaskHandle_t s_task;
 static edge_result_cb_t s_cb[2];
 static volatile bool s_silenced, s_trip_out;
 static volatile int64_t s_test_buzzer_until, s_test_trip_until;
+static uint32_t s_spec_period_ms;
+static int s_spec_decim = 2;
+/* pacote SPECTRUM: cabecalho + 3 eixos x ate EDGE_MAX_N/2 raias */
+static uint8_t s_spec[sizeof(vib_edge_spectrum_hdr_t) + 3 * (EDGE_MAX_N / 2)];
 
 static int baseline_ok(const vib_edge_baseline_t *b);
 
@@ -377,8 +382,34 @@ static void analyze_channel(int ch, void *mem, int *mem_n, int *mem_wt, int16_t 
 
     float fs = c->fs_est > 0 ? c->fs_est : c->odr;
     bool base_match = base.n_bands && base.n_window == cfg.n_window && base.window_type == cfg.window_type;
+    int64_t now = esp_timer_get_time();
+    if (s_spec_period_ms && c->next_spec_us == 0) {
+        /* defasa os mancais em meio periodo: os espectros saem alternados e um nunca
+         * encontra o canal da CAN ocupado pelo outro */
+        c->next_spec_us = now + (int64_t)ch * s_spec_period_ms * 500;
+    }
+    bool want_spec = s_spec_period_ms && now >= c->next_spec_us;
+    if (want_spec) {
+        edge_core_request_spectrum(&c->core, s_spec + sizeof(vib_edge_spectrum_hdr_t), s_spec_decim);
+        c->next_spec_us = now + (int64_t)s_spec_period_ms * 1000;
+    }
     vib_edge_metrics_t m;
     edge_core_analyze(&c->core, win, c->gpl, fs, &cfg, base_match ? &base : NULL, &m);
+    uint16_t spec_len = 0;
+    if (want_spec) {
+        vib_edge_spectrum_hdr_t h = {
+            .window_seq = m.window_seq,
+            .fs_hz = fs,
+            .n_window = cfg.n_window,
+            .n_bins = (uint16_t)edge_spectrum_bins(cfg.n_window, s_spec_decim),
+            .decim = (uint8_t)s_spec_decim,
+            .window_type = cfg.window_type,
+            .db_min = EDGE_SPEC_DB_MIN,
+            .db_step = EDGE_SPEC_DB_STEP,
+        };
+        memcpy(s_spec, &h, sizeof(h));
+        spec_len = (uint16_t)(sizeof(h) + 3 * h.n_bins);
+    }
     if (base.n_bands && !base_match) {
         m.flags |= VIB_MF_BASE_MISMATCH;
     }
@@ -395,7 +426,7 @@ static void analyze_channel(int ch, void *mem, int *mem_n, int *mem_wt, int16_t 
     c->last_us = esp_timer_get_time();
     for (int i = 0; i < 2; i++) {
         if (s_cb[i]) {
-            s_cb[i]((uint8_t)(ch + 1), &m);
+            s_cb[i]((uint8_t)(ch + 1), &m, spec_len ? s_spec : NULL, spec_len);
         }
     }
 }
@@ -455,6 +486,12 @@ void edge_monitor_set_sensor(int ch, float odr_hz, float g_per_lsb)
     s_ch[ch].gpl = g_per_lsb;
     s_ch[ch].odr = odr_hz;
     s_ch[ch].last_us = esp_timer_get_time();
+}
+
+void edge_monitor_spectrum_every(uint32_t period_ms, int decim)
+{
+    s_spec_decim = (decim == 1 || decim == 2 || decim == 4) ? decim : 2;
+    s_spec_period_ms = period_ms;
 }
 
 void edge_monitor_on_result(edge_result_cb_t cb)

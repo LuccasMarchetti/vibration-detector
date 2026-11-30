@@ -48,7 +48,20 @@ typedef struct {
     uint32_t latched;        /* regras de PARADA travadas */
     uint8_t trip_rule;
     uint32_t window_seq;
+    uint8_t *spec_db;        /* pedido de espectro pendente (ver edge_core_request_spectrum) */
+    int spec_decim;
 } edge_core_t;
+
+/* Espectro de amplitude em dB, 1 byte por raia: dB = EDGE_SPEC_DB_MIN + codigo * EDGE_SPEC_DB_STEP
+ * (dB re 1 g de pico). Faixa de -104 dB (~6 ug) a +23,5 dB (~15 g). */
+#define EDGE_SPEC_DB_MIN  (-104.0f)
+#define EDGE_SPEC_DB_STEP (0.5f)
+
+/* Numero de raias de um espectro de n amostras reduzido por 'decim' (sem a raia de Nyquist). */
+static inline int edge_spectrum_bins(int n, int decim)
+{
+    return (n / 2) / decim;
+}
 
 /* Bytes de memoria de trabalho necessarios para n amostras. */
 size_t edge_core_mem_size(int n);
@@ -68,6 +81,12 @@ int edge_core_bind(edge_core_t *c, int n, int window_type, void *mem);
 void edge_core_analyze(edge_core_t *c, const int16_t *xyz, float g_per_lsb, float fs,
                        const vib_edge_config_t *cfg, const vib_edge_baseline_t *bl,
                        vib_edge_metrics_t *out);
+
+/* Pede que a PROXIMA chamada de edge_core_analyze() tambem preencha db[3][bins]
+ * (eixos X, Y, Z; bins = edge_spectrum_bins(n, decim)) com o espectro de amplitude
+ * da janela, igual a dsp.spectrum().amp do PC. Ao reduzir por 'decim' (1, 2, 4...),
+ * cada raia guarda o MAIOR valor do grupo, para nenhum pico sumir. */
+void edge_core_request_spectrum(edge_core_t *c, uint8_t *db, int decim);
 
 /* Rearma a parada travada (zera contadores de hold). */
 void edge_core_reset_alarm(edge_core_t *c);

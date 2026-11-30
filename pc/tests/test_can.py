@@ -97,14 +97,24 @@ def test_can_end_to_end_metrics_snapshot_config_and_trip():
             assert res.overall_rms == pytest.approx(n.edge.overall_rms, rel=0.1)
             assert res.axes["x"].dom_freq == pytest.approx(29.5, abs=1.5)
 
+        # espectro completo calculado no ESP32, ~1x/s por mancal, pelo ID 0x30E
+        assert wait(lambda: n1.edge_spectrum and n2.edge_spectrum)
+        for n in (n1, n2):
+            sp = n.edge_spectrum
+            assert len(sp.freqs) == 512 and sp.freqs[-1] < n.fs_nominal / 2
+            k = 1 + int(np.argmax(sp.amp["x"][1:]))
+            assert sp.amp["x"][k] == pytest.approx(n.edge.dom_amp[0], rel=0.1)   # mesmo pico dos METRICS
+            assert abs(sp.freqs[k] - 29.5) <= 2 * n.fs_nominal / sp.n_window
+
         # configuracao pela CAN, so no mancal 1: limites baixos + parada habilitada
         cfg = EdgeConfig(hold=1, overall_rms_warn=0.01, overall_rms_trip=0.02, trip_output=True)
         assert parse_ack(ask(hub, 1, CMD_SET_CONFIG, cfg.to_bytes()))[1] == 0
         assert wait(lambda: n1.can_status.state == 2 and n1.can_status.trip_output_active)
-        assert n1.edge.state_text == "PARADA"
+        assert wait(lambda: n1.edge.state_text == "PARADA")  # o METRICS sai 1 a cada 2 janelas
         assert n2.can_status.state == 0  # o mancal 2 segue normal
         st = n1.can_status
-        assert st.overall_rms_g == pytest.approx(n1.edge.overall_rms, abs=2e-4)
+        # STATUS (10 Hz) e METRICS (1 a cada 2 janelas) podem ser de janelas vizinhas
+        assert st.overall_rms_g == pytest.approx(n1.edge.overall_rms, rel=0.03)
     finally:
         hub.stop()
 

@@ -35,6 +35,7 @@ sensor_type u8, bandwidth_hz u16` (banda de −3 dB do acelerômetro na configur
 | 3 METRICS | ESP32→PC | `vib_edge_metrics_t` (108 B): estado OK/ALERTA/PARADA, flags, fs estimada, RMS/pico a pico/curtose/freq. e amplitude dominantes por eixo, RMS global, RMS das 4 bandas, desvio da baseline, regras ativas |
 | 4 CONFIG | ESP32→PC | `vib_edge_config_t` (104 B) + 1 byte com o nº de bandas da baseline |
 | 5 ACK | ESP32→PC | `cmd u8, status u8, cmd_seq u16` — status: 0 ok, 1 tamanho, 2 valor inválido, 3 desconhecido, 4 NVS, 5 indisponível |
+| 6 SPECTRUM | ESP32→PC | `vib_edge_spectrum_hdr_t` (24 B: window_seq, fs, n_window, n_bins, decim, janela, db_min, db_step) + `uint8 db[3][n_bins]`; dB re 1 g = db_min + código × db_step; cada raia = maior valor de um grupo de `decim` raias da FFT (só pela CAN) |
 | 0x81 SET_CONFIG | PC→ESP32 | `vib_edge_config_t` (grava na NVS) |
 | 0x82 SET_BASELINE | PC→ESP32 | `vib_edge_baseline_t` (644 B: nº de bandas, janela, N, limites e média em dB por eixo; grava na NVS) |
 | 0x83 CLEAR_BASE | PC→ESP32 | — |
@@ -50,7 +51,8 @@ cabeçalho vão zerados. As estruturas estão em `vib_protocol.h` e espelhadas e
 ## Pela rede CAN
 
 Os mesmos pacotes viajam quebrados em pedaços de 8 bytes (um frame por pedaço, na ordem): METRICS,
-STATUS, ACK e CONFIG no ID base+0xC, comandos no base+0xD e snapshots (DATA) no base+0xF. Além disso,
+STATUS, ACK e CONFIG no ID base+0xC, comandos no base+0xD, SPECTRUM no base+0xE e snapshots (DATA) no
+base+0xF. Além disso,
 há o frame de STATUS de 8 bytes de cada mancal (base+0x0/0x1). Detalhes em [`CAN.md`](CAN.md).
 
 Banda: no pior caso (LSM6DS3) 6660 amostras/s × 6 B ≈ 40 kB/s por mancal, ~80 kB/s para os dois

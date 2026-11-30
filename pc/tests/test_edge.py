@@ -236,3 +236,34 @@ def test_esp32_ignores_baseline_from_other_window():
         assert m.base_mismatch and not m.has_baseline
     finally:
         hub.stop()
+
+
+@pytest.mark.parametrize("decim", [1, 2, 4])
+@pytest.mark.parametrize("window", ["hann", "rect"])
+def test_c_spectrum_matches_numpy(decim, window):
+    """Espectro enviado pela CAN = dsp.spectrum().amp do PC, com o maior valor de cada
+    grupo de 'decim' raias e quantizado em passos de 0,5 dB."""
+    from vibmon.edge import SPECTRUM_HDR, EdgeSpectrum
+
+    fs, n = 6660.0, 2048
+    counts = _signal(n, fs)
+    g = counts.astype(float) * G8
+    core = edge_native.NativeEdge(n, {"hann": 0, "rect": 2}[window])
+    core.analyze(counts, G8, fs, EdgeConfig(window=window).to_bytes(), spectrum_decim=decim)
+    nb = (n // 2) // decim
+    raw = SPECTRUM_HDR.pack(1, fs, n, nb, decim, {"hann": 0, "rect": 2}[window], -104.0, 0.5) + core.spectrum
+    sp = EdgeSpectrum.from_bytes(raw)
+    for i, ax in enumerate("xyz"):
+        amp = dsp.spectrum(g[:, i], fs, window).amp[: nb * decim]
+        if decim == 1:
+            ref = amp
+        else:
+            amp = amp.copy()
+            amp[0] *= 2  # o C so divide a raia DC por 2 quando decim == 1
+            ref = amp.reshape(nb, decim).max(axis=1)
+        ref_db = 20 * np.log10(ref + 1e-12)
+        got_db = 20 * np.log10(sp.amp[ax])
+        ok = ref_db > -100  # abaixo disso e a saturacao inferior da escala
+        assert np.max(np.abs(got_db[ok] - ref_db[ok])) <= 0.26
+    k = 1 + int(np.argmax(sp.amp["x"][1:]))
+    assert abs(sp.freqs[k] - 123.4) <= decim * fs / n  # o tom de 123,4 Hz do sinal de teste

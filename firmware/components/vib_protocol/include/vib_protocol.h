@@ -27,6 +27,7 @@
  * Payload METRICS: vib_edge_metrics_t  (resultado da FFT/alarmes feitos no ESP32)
  * Payload CONFIG:  vib_edge_config_t + uint8 n_bands da baseline (resposta a GET_CONFIG)
  * Payload ACK:     vib_ack_payload_t
+ * Payload SPECTRUM: vib_edge_spectrum_hdr_t + uint8 db[3][n_bins] (espectro calculado no ESP32)
  *
  * Comandos PC -> ESP32 usam o MESMO cabecalho/CRC, com type >= 0x80.
  * node_id do comando: 1 ou 2 = so esse mancal executa; 0 = qualquer um.
@@ -49,6 +50,7 @@ extern "C" {
 #define VIB_PKT_METRICS 3
 #define VIB_PKT_CONFIG  4
 #define VIB_PKT_ACK     5
+#define VIB_PKT_SPECTRUM 6
 
 /* Comandos PC -> ESP32 */
 #define VIB_CMD_SET_CONFIG   0x81 /* payload: vib_edge_config_t (grava na NVS) */
@@ -197,6 +199,23 @@ typedef struct __attribute__((packed)) {
 
 _Static_assert(sizeof(vib_edge_metrics_t) == 108, "metrics size");
 
+/* Espectro de amplitude calculado no ESP32 (mesma FFT dos METRICS).
+ * Raia j cobre as frequencias [j*decim, (j+1)*decim) * fs/n_window e guarda o
+ * MAIOR valor do grupo. dB (re 1 g de pico) = db_min + codigo * db_step. */
+typedef struct __attribute__((packed)) {
+    uint32_t window_seq;      /* mesma janela do METRICS com este numero */
+    float    fs_hz;
+    uint16_t n_window;
+    uint16_t n_bins;          /* por eixo */
+    uint8_t  decim;
+    uint8_t  window_type;
+    uint8_t  reserved[2];
+    float    db_min;
+    float    db_step;
+} vib_edge_spectrum_hdr_t;
+
+_Static_assert(sizeof(vib_edge_spectrum_hdr_t) == 24, "spectrum header size");
+
 typedef struct __attribute__((packed)) {
     uint8_t  cmd;
     uint8_t  status;          /* VIB_ACK_* */
@@ -213,6 +232,7 @@ typedef struct __attribute__((packed)) {
  *   base + 0xC  STREAM ESP32 -> PC   (bytes do protocolo acima, 8 por frame: METRICS,
  *                                     STATUS, ACK e CONFIG)
  *   base + 0xD  STREAM PC -> ESP32   (bytes de comandos 0x8x, 8 por frame)
+ *   base + 0xE  SPECTRUM ESP32 -> PC (pacotes SPECTRUM, ~1 por segundo por mancal)
  *   base + 0xF  BULK   ESP32 -> PC   (pacotes DATA de snapshots; ID mais alto = menor
  *                                     prioridade, para nao atrasar o resto da rede)
  *
@@ -233,6 +253,7 @@ typedef struct __attribute__((packed)) {
 #define VIB_CAN_STATUS_OFS     0x0  /* + (mancal - 1) */
 #define VIB_CAN_STREAM_TX_OFS  0xC  /* ESP32 -> PC */
 #define VIB_CAN_STREAM_RX_OFS  0xD  /* PC -> ESP32 */
+#define VIB_CAN_SPECTRUM_OFS   0xE  /* ESP32 -> PC (espectros) */
 #define VIB_CAN_BULK_TX_OFS    0xF  /* ESP32 -> PC (snapshots) */
 
 /* ------------------------------------------------------------------ funcoes */

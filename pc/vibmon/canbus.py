@@ -5,10 +5,12 @@ Espelho da secao "rede CAN" de firmware/components/vib_protocol/include/vib_prot
     base + 0x0 / 0x1   STATUS dos mancais 1 e 2 (8 bytes, ver decode_status)
     base + 0xC         STREAM ESP32 -> PC: bytes do protocolo (METRICS, STATUS, ACK, CONFIG)
     base + 0xD         STREAM PC -> ESP32: bytes de comandos
-    base + 0xF         BULK   ESP32 -> PC: pacotes DATA de snapshots
+    base + 0xE         SPECTRUM ESP32 -> PC: espectro completo calculado no ESP32 (~1x/s por mancal)
+    base + 0xF         BULK   ESP32 -> PC: pacotes DATA de snapshots (sob demanda)
 
-Pela CAN nao ha amostras brutas continuas (nao cabem na rede): o PC pede
-"snapshots" de 2048 amostras de tempos em tempos para desenhar o sinal e a FFT.
+Pela CAN nao ha amostras brutas continuas (nao cabem na rede). O ESP32 ja faz a
+FFT e manda o ESPECTRO pronto; amostras brutas so em "snapshots" de 2048 amostras,
+quando pedidos (para ver o sinal no tempo).
 
 Qualquer ponte USB-CAN suportada pelo python-can serve. Exemplos de --can:
     slcan:COM5             CANable / adaptadores "slcan" (Windows/Linux/macOS)
@@ -34,7 +36,7 @@ log = logging.getLogger(__name__)
 
 DEFAULT_BASE = 0x300
 DEFAULT_BITRATE = 500_000
-STATUS_OFS, STREAM_TX_OFS, STREAM_RX_OFS, BULK_TX_OFS = 0x0, 0xC, 0xD, 0xF
+STATUS_OFS, STREAM_TX_OFS, STREAM_RX_OFS, SPECTRUM_OFS, BULK_TX_OFS = 0x0, 0xC, 0xD, 0xE, 0xF
 SNAPSHOT_SAMPLES = 2048
 CMD_SNAPSHOT = 0x87
 
@@ -92,14 +94,14 @@ class CanSource(threading.Thread):
 
     on_packet(pkt, port) recebe METRICS/STATUS/ACK/CONFIG (STREAM) e DATA (snapshots).
     on_status(node_id, CanStatus) recebe os frames de STATUS de 8 bytes.
-    snapshot_period: a cada quantos segundos pedir um snapshot (alterna os mancais); 0 = nunca.
+    snapshot_period: a cada quantos segundos pedir um snapshot (alterna os mancais); 0 = so sob demanda.
     """
 
     contiguous_limit = SNAPSHOT_SAMPLES  # maior janela FFT continua disponivel
 
     def __init__(self, spec: str, on_packet: Callable[[Packet, str], None],
                  on_status: Callable[[int, CanStatus], None] | None = None, *, bitrate: int = DEFAULT_BITRATE,
-                 base: int = DEFAULT_BASE, snapshot_period: float = 2.0, nodes: tuple[int, ...] = (1, 2)):
+                 base: int = DEFAULT_BASE, snapshot_period: float = 0.0, nodes: tuple[int, ...] = (1, 2)):
         super().__init__(daemon=True, name=f"can-{spec}")
         self.spec = spec
         self.interface, self.channel = parse_spec(spec)
@@ -111,6 +113,7 @@ class CanSource(threading.Thread):
         self.snapshot_period = snapshot_period
         self.nodes = nodes
         self.parser = StreamParser()       # STREAM (eventos)
+        self.spectrum_parser = StreamParser()  # SPECTRUM
         self.bulk_parser = StreamParser()  # BULK (snapshots)
         self.error: str | None = None
         self.frames_rx = 0
@@ -200,6 +203,9 @@ class CanSource(threading.Thread):
                 self.on_status(ofs - STATUS_OFS + 1, decode_status(data))
         elif ofs == STREAM_TX_OFS:
             for pkt in self.parser.feed(data):
+                self.on_packet(pkt, self.port)
+        elif ofs == SPECTRUM_OFS:
+            for pkt in self.spectrum_parser.feed(data):
                 self.on_packet(pkt, self.port)
         elif ofs == BULK_TX_OFS:
             for pkt in self.bulk_parser.feed(data):

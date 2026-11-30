@@ -10,7 +10,9 @@ Monitoramento de vibracao dos 2 mancais do motor do tunel de vento.
   stream/bulk com os mesmos pacotes da USB; ver docs/CAN.md), `components/vib_edge` (FFT/alarmes no
   ESP32, 2 canais: `edge_core.c` e C puro, compilado tambem no PC por `pc/vibmon/edge_native.py`;
   `edge_monitor.c` = task, NVS por mancal, buzzer, parada).
-- CAN: dados brutos continuos NAO cabem (80 kB/s vs ~30 kB/s); pela CAN vao METRICS, STATUS e snapshots.
+- CAN: dados brutos continuos NAO cabem (80 kB/s vs ~30 kB/s); pela CAN vao METRICS, STATUS, o espectro
+  calculado no ESP32 (pacote SPECTRUM, ID base+0xE, 1x/s por mancal, defasados) e snapshots sob demanda.
+  Espectro: `edge_core_request_spectrum` (C) = `dsp.spectrum().amp` com max por grupo (teste em test_edge.py).
 - Frame CAN de STATUS: `vib_can_status_pack` (C) = `canbus.encode_status` (Py) = `docs/vibration.dbc`.
 - `pc/vibmon/` — Python: `protocol.py` (espelho exato do protocolo C), `sources.py` (serial + simulador
   de 1 ESP32 com 2 mancais por USB ou CAN virtual), `canbus.py` (python-can),

@@ -8,7 +8,8 @@
  *                 qualquer no (ex.: o driver do motor) pode ler e parar o motor
  *   base+0xC      STREAM: METRICS (resultado da FFT no ESP32), STATUS, ACK, CONFIG
  *   base+0xD      comandos do PC (configuracao, baseline, rearme, snapshot...)
- *   base+0xF      BULK: snapshots de 2048 amostras brutas, enviados aos poucos
+ *   base+0xE      SPECTRUM: espectro completo calculado no ESP32, ~1x/s por mancal
+ *   base+0xF      BULK: snapshots de 2048 amostras brutas, sob demanda
  *
  * Formato dos frames e uso da rede: ver vib_protocol.h e docs/CAN.md.
  *
@@ -39,7 +40,9 @@ static const char *TAG = "can";
 #define ID_STATUS(node) (BASE + VIB_CAN_STATUS_OFS + (node) - 1)
 #define ID_STREAM_TX (BASE + VIB_CAN_STREAM_TX_OFS)
 #define ID_STREAM_RX (BASE + VIB_CAN_STREAM_RX_OFS)
+#define ID_SPECTRUM_TX (BASE + VIB_CAN_SPECTRUM_OFS)
 #define ID_BULK_TX (BASE + VIB_CAN_BULK_TX_OFS)
+#define SPEC_MAX (sizeof(vib_edge_spectrum_hdr_t) + 3 * 1024)
 
 #define SLOTS 32   /* frames em voo (tx_queue_depth do driver = SLOTS) */
 #define TICK_MS 5
@@ -55,17 +58,30 @@ typedef struct {
     vib_edge_metrics_t m;
 } metrics_msg_t;
 
+typedef struct {
+    uint8_t node;
+    uint16_t len;
+    uint8_t data[SPEC_MAX];
+} spectrum_msg_t;
+
+/* "Cano" com envio aos poucos: um pacote grande saindo em frames de 8 bytes,
+ * alguns por volta da task, para nao ocupar a rede de uma vez. */
+typedef struct {
+    uint32_t id;
+    uint8_t *buf;
+    size_t len, pos;
+} pipe_t;
+
 static twai_node_handle_t s_can;
 static twai_frame_t s_slot[SLOTS];
 static uint8_t s_slot_buf[SLOTS][8];
 static volatile uint32_t s_sent, s_done;
-static QueueHandle_t s_rx_q, s_metrics_q;
+static QueueHandle_t s_rx_q, s_metrics_q, s_spec_q;
 static vib_rx_parser_t s_rx;
 static uint16_t s_seq;
 
-/* snapshot em andamento no BULK */
-static uint8_t *s_bulk;          /* pacote DATA completo (cabecalho + amostras + CRC) */
-static size_t s_bulk_len, s_bulk_pos;
+static pipe_t s_bulk = {.id = ID_BULK_TX};     /* snapshot: pacote DATA completo */
+static pipe_t s_specp = {.id = ID_SPECTRUM_TX}; /* espectro: pacote SPECTRUM completo */
 
 /* ---------------------------------------------------------------- envio de frames */
 
@@ -170,10 +186,10 @@ static void start_snapshot(const vib_header_t *hdr, const uint8_t *payload)
     uint64_t t_us = 0;
     float odr = 0;
     uint8_t fs = 0;
-    if (s_bulk_pos < s_bulk_len) {
+    if (s_bulk.pos < s_bulk.len) {
         ack.status = VIB_ACK_UNAVAILABLE; /* ainda enviando o snapshot anterior */
     } else {
-        got = edge_monitor_snapshot(node, n, (int16_t *)(s_bulk + VIB_HEADER_SIZE), &first, &t_us, &odr, &fs);
+        got = edge_monitor_snapshot(node, n, (int16_t *)(s_bulk.buf + VIB_HEADER_SIZE), &first, &t_us, &odr, &fs);
         if (!got) {
             ack.status = VIB_ACK_UNAVAILABLE;
         }
@@ -197,13 +213,13 @@ static void start_snapshot(const vib_header_t *hdr, const uint8_t *payload)
         .first_sample = first,
         .odr_hz = info->odr_hz, /* nominal, como nos outros pacotes */
     };
-    memcpy(s_bulk, &h, sizeof(h));
+    memcpy(s_bulk.buf, &h, sizeof(h));
     size_t end = VIB_HEADER_SIZE + got * 6;
-    uint16_t crc = vib_crc16(0xFFFF, s_bulk + 2, end - 2);
-    s_bulk[end] = (uint8_t)(crc & 0xFF);
-    s_bulk[end + 1] = (uint8_t)(crc >> 8);
-    s_bulk_len = end + 2;
-    s_bulk_pos = 0;
+    uint16_t crc = vib_crc16(0xFFFF, s_bulk.buf + 2, end - 2);
+    s_bulk.buf[end] = (uint8_t)(crc & 0xFF);
+    s_bulk.buf[end + 1] = (uint8_t)(crc >> 8);
+    s_bulk.len = end + 2;
+    s_bulk.pos = 0;
 }
 
 static void on_command(const vib_header_t *hdr, const uint8_t *payload, void *ctx)
@@ -225,16 +241,38 @@ static void on_command(const vib_header_t *hdr, const uint8_t *payload, void *ct
 
 /* ---------------------------------------------------------------- task */
 
-static void on_result(uint8_t node, const vib_edge_metrics_t *m)
+static void on_result(uint8_t node, const vib_edge_metrics_t *m, const uint8_t *spectrum, uint16_t spec_len)
 {
     metrics_msg_t msg = {.node = node, .m = *m};
     xQueueSend(s_metrics_q, &msg, 0);
+    if (spectrum && spec_len <= SPEC_MAX) {
+        static spectrum_msg_t sm; /* so a task de DSP chama: sem disputa */
+        sm.node = node;
+        sm.len = spec_len;
+        memcpy(sm.data, spectrum, spec_len);
+        xQueueSend(s_spec_q, &sm, 0); /* cano ainda ocupado: este espectro e descartado */
+    }
+}
+
+/* Envia ate 'budget' frames do cano. Retorna quantos saíram. */
+static int pipe_pump(pipe_t *p, int budget)
+{
+    int sent = 0;
+    while (sent < budget && p->pos < p->len) {
+        size_t k = p->len - p->pos < 8 ? p->len - p->pos : 8;
+        if (!can_send(p->id, p->buf + p->pos, (uint8_t)k, 0)) {
+            break; /* sem slot livre agora: continua na proxima volta */
+        }
+        p->pos += k;
+        sent++;
+    }
+    return sent;
 }
 
 static void can_task(void *arg)
 {
     const int64_t status_period = (int64_t)CONFIG_VIB_CAN_STATUS_PERIOD_MS * 1000;
-    const int frames_per_tick = (CONFIG_VIB_CAN_SNAPSHOT_FPS * TICK_MS + 999) / 1000;
+    const int frames_per_tick = (CONFIG_VIB_CAN_PIPE_FPS * TICK_MS + 999) / 1000;
     int64_t next_status[VIB_NODES] = {0}, next_heartbeat = 0;
     uint8_t last_state[VIB_NODES] = {0xFF, 0xFF};
     uint32_t metrics_count[VIB_NODES] = {0};
@@ -281,14 +319,27 @@ static void can_task(void *arg)
             next_heartbeat = now + 1000000;
         }
 
-        /* snapshot em andamento: alguns frames por volta, para nao ocupar a rede */
-        for (int i = 0; i < frames_per_tick && s_bulk_pos < s_bulk_len; i++) {
-            size_t k = s_bulk_len - s_bulk_pos < 8 ? s_bulk_len - s_bulk_pos : 8;
-            if (!can_send(ID_BULK_TX, s_bulk + s_bulk_pos, (uint8_t)k, 0)) {
-                break; /* sem slot livre agora: continua na proxima volta */
-            }
-            s_bulk_pos += k;
+        /* espectro novo: monta o pacote SPECTRUM no cano (se o anterior ja saiu) */
+        static spectrum_msg_t sm;
+        if (s_specp.pos >= s_specp.len && xQueueReceive(s_spec_q, &sm, 0) == pdTRUE) {
+            const vib_node_info_t *info = &g_node[sm.node - 1];
+            vib_header_t h = {
+                .type = VIB_PKT_SPECTRUM,
+                .node_id = sm.node,
+                .full_scale_g = info->full_scale_g,
+                .sensor_type = info->sensor_type,
+                .seq = s_seq++,
+                .timestamp_us = (uint64_t)now,
+                .odr_hz = info->odr_hz,
+            };
+            s_specp.len = vib_build_packet(s_specp.buf, &h, sm.data, sm.len);
+            s_specp.pos = 0;
         }
+
+        /* canos aos poucos: espectro primeiro, snapshot com o que sobrar */
+        int budget = frames_per_tick;
+        budget -= pipe_pump(&s_specp, budget);
+        pipe_pump(&s_bulk, budget);
     }
 }
 
@@ -296,8 +347,10 @@ esp_err_t can_link_start(void)
 {
     s_rx_q = xQueueCreate(64, sizeof(rx_frame_t));
     s_metrics_q = xQueueCreate(4, sizeof(metrics_msg_t));
-    s_bulk = heap_caps_malloc(VIB_HEADER_SIZE + VIB_SNAPSHOT_MAX * 6 + VIB_CRC_SIZE, MALLOC_CAP_8BIT);
-    if (!s_rx_q || !s_metrics_q || !s_bulk) {
+    s_spec_q = xQueueCreate(1, sizeof(spectrum_msg_t));
+    s_bulk.buf = heap_caps_malloc(VIB_HEADER_SIZE + VIB_SNAPSHOT_MAX * 6 + VIB_CRC_SIZE, MALLOC_CAP_8BIT);
+    s_specp.buf = heap_caps_malloc(VIB_HEADER_SIZE + SPEC_MAX + VIB_CRC_SIZE, MALLOC_CAP_8BIT);
+    if (!s_rx_q || !s_metrics_q || !s_spec_q || !s_bulk.buf || !s_specp.buf) {
         return ESP_ERR_NO_MEM;
     }
     vib_rx_init(&s_rx);
@@ -330,6 +383,7 @@ esp_err_t can_link_start(void)
     ESP_ERROR_CHECK(twai_node_enable(s_can));
 
     edge_monitor_on_result(on_result);
+    edge_monitor_spectrum_every(CONFIG_VIB_CAN_SPECTRUM_PERIOD_MS, CONFIG_VIB_CAN_SPECTRUM_DECIM);
     BaseType_t ok = xTaskCreatePinnedToCore(can_task, "can", 4096, NULL, configMAX_PRIORITIES - 5, NULL, 0);
     ESP_LOGI(TAG, "CAN %d bit/s, IDs 0x%03X..0x%03X", CONFIG_VIB_CAN_BITRATE, BASE, BASE + 0xF);
     return ok == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;

@@ -56,6 +56,7 @@ def _build() -> ctypes.CDLL | None:
     lib.edge_core_init.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
     lib.edge_core_analyze.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_float, ctypes.c_float,
                                       ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p]
+    lib.edge_core_request_spectrum.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.edge_core_reset_alarm.argtypes = [ctypes.c_void_p]
     lib.edge_core_reset_baseline.argtypes = [ctypes.c_void_p]
     lib.edge_default_config.argtypes = [ctypes.c_void_p]
@@ -96,11 +97,18 @@ class NativeEdge:
         self._out = ctypes.create_string_buffer(108)
 
     def analyze(self, counts: np.ndarray, g_per_lsb: float, fs: float, cfg: bytes,
-                baseline: bytes | None = None) -> bytes:
+                baseline: bytes | None = None, spectrum_decim: int = 0) -> bytes:
+        """Roda edge_core_analyze. Com spectrum_decim > 0 tambem preenche self.spectrum
+        (bytes db[3][bins], exatamente como o ESP32 envia)."""
         xyz = np.ascontiguousarray(counts[-self.n:], dtype="<i2")
         if xyz.shape != (self.n, 3):
             raise ValueError(f"esperado ({self.n}, 3), recebido {xyz.shape}")
+        spec = None
+        if spectrum_decim:
+            spec = ctypes.create_string_buffer(3 * ((self.n // 2) // spectrum_decim))
+            self.L.edge_core_request_spectrum(self._core, spec, spectrum_decim)
         self.L.edge_core_analyze(self._core, xyz.ctypes.data, g_per_lsb, fs, cfg, baseline, self._out)
+        self.spectrum = spec.raw if spec is not None else None
         return self._out.raw
 
     def reset_alarm(self) -> None:

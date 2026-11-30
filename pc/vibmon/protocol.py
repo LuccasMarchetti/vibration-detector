@@ -18,7 +18,8 @@ PKT_STATUS = 2
 PKT_METRICS = 3   # resultado da FFT/alarmes feitos no ESP32 (ver edge.py)
 PKT_CONFIG = 4    # resposta a GET_CONFIG
 PKT_ACK = 5       # confirmacao de comando
-DEVICE_TYPES = frozenset({PKT_DATA, PKT_STATUS, PKT_METRICS, PKT_CONFIG, PKT_ACK})
+PKT_SPECTRUM = 6  # espectro calculado no ESP32 (ver edge.EdgeSpectrum)
+DEVICE_TYPES = frozenset({PKT_DATA, PKT_STATUS, PKT_METRICS, PKT_CONFIG, PKT_ACK, PKT_SPECTRUM})
 COMMAND_TYPES = frozenset(range(0x81, 0x88))  # 0x81..0x87 (ver edge.py)
 
 FLAG_FIFO_OVERRUN = 0x01

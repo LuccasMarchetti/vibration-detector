@@ -55,14 +55,14 @@ class AcquisitionHub:
 
     def add_simulated_esp32(self, link: str = "usb", **kw) -> None:
         """Um ESP32 simulado com os 2 mancais, pela "USB" ou por uma rede CAN virtual."""
-        snapshot_period = kw.pop("snapshot_period", 2.0)
+        snapshot_period = kw.pop("snapshot_period", 0.0)
         if link == "can":
             self.sources.append(SimulatedEsp32(link="can", can_channel="vib-sim", **kw))
             self.add_can("virtual:vib-sim", snapshot_period=snapshot_period)
         else:
             self.sources.append(SimulatedEsp32(on_packet=self._on_packet, link="usb", **kw))
 
-    def add_can(self, spec: str, bitrate: int = 500_000, base: int = 0x300, snapshot_period: float = 2.0) -> None:
+    def add_can(self, spec: str, bitrate: int = 500_000, base: int = 0x300, snapshot_period: float = 0.0) -> None:
         from .canbus import CanSource
 
         self.sources.append(CanSource(spec, self._on_packet, self._on_can_status, bitrate=bitrate, base=base,
@@ -97,6 +97,14 @@ class AcquisitionHub:
         for s in self.sources:
             if s.port == port and hasattr(s, "send"):
                 return s.send(data)
+        return False
+
+    def request_snapshot(self, node_id: int) -> bool:
+        """Pede um snapshot de amostras brutas (so faz sentido pela CAN)."""
+        port = self.node_port.get(node_id)
+        for s in self.sources:
+            if s.port == port and hasattr(s, "request_snapshot"):
+                return s.request_snapshot(node_id)
         return False
 
     def contiguous_limit(self, node_id: int) -> int | None:

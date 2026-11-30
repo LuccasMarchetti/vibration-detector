@@ -36,6 +36,9 @@ BO_ 780 VIB_STREAM_TX: 8 VIB
 BO_ 781 VIB_STREAM_RX: 8 PC
  SG_ Bytes : 0|64@1+ (1,0) [0|0] "" VIB
 
+BO_ 782 VIB_SPECTRUM_TX: 8 VIB
+ SG_ Bytes : 0|64@1+ (1,0) [0|0] "" PC
+
 BO_ 783 VIB_BULK_TX: 8 VIB
  SG_ Bytes : 0|64@1+ (1,0) [0|0] "" PC
 
@@ -43,6 +46,7 @@ CM_ BO_ 768 "Estado do mancal 1 (ID = base 0x300 + 0). 10 Hz e na hora em que o 
 CM_ BO_ 769 "Estado do mancal 2 (ID = base 0x300 + 1).";
 CM_ BO_ 780 "Bytes do protocolo vibmon (METRICS, STATUS, ACK, CONFIG), 8 por frame. Ver docs/PROTOCOLO.md.";
 CM_ BO_ 781 "Comandos do PC para o ESP32 (bytes do protocolo vibmon).";
+CM_ BO_ 782 "Pacotes SPECTRUM: espectro de amplitude calculado no ESP32, ~1 por segundo por mancal.";
 CM_ BO_ 783 "Snapshots de amostras brutas (pacotes DATA), prioridade mais baixa.";
 CM_ SG_ 768 State "0 OK, 1 ALERTA, 2 PARADA, 3 FALHA (sensor ausente/sem dados)";
 CM_ SG_ 768 TripOutput "1 = o ESP32 acionou a saida de parada do motor";

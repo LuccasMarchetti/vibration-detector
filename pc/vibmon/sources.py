@@ -9,8 +9,8 @@ from typing import Callable
 
 import numpy as np
 
-from .protocol import (COMMAND_TYPES, PKT_ACK, PKT_CONFIG, PKT_DATA, PKT_METRICS, PKT_STATUS, STATUS, Packet,
-                       StreamParser, encode_packet)
+from .protocol import (COMMAND_TYPES, PKT_ACK, PKT_CONFIG, PKT_DATA, PKT_METRICS, PKT_SPECTRUM, PKT_STATUS, STATUS,
+                       Packet, StreamParser, encode_packet)
 from .sensors import SensorInfo, by_name
 
 log = logging.getLogger(__name__)
@@ -211,6 +211,10 @@ class _VirtualEdge:
         self._since = 0
         self.total = 0            # amostras recebidas desde o inicio
         self.last = None          # ultimo resultado (bytes de vib_edge_metrics_t)
+        self.spectrum_period = 0.0  # segundos (de sinal) entre espectros; 0 = nao gera
+        self.spectrum_decim = 2
+        self.spectrum_pkt = b""     # ultimo pacote SPECTRUM gerado (o chamador consome)
+        self._next_spec = 0.0
         self.recent = np.zeros((0, 3), dtype="<i2")  # ultimas amostras, para snapshots
 
     def _make(self) -> None:
@@ -227,7 +231,19 @@ class _VirtualEdge:
             return b""
         self._since = 0
         match = self.base is not None and self.base[1:4] == bytes([self.cfg[4]]) + self.cfg[2:4]
-        m = bytearray(self.core.analyze(self._buf, self.gpl, self.fs, self.cfg, self.base if match else None))
+        t_sig = self.total / self.fs
+        decim = self.spectrum_decim if self.spectrum_period and t_sig >= self._next_spec else 0
+        m = bytearray(self.core.analyze(self._buf, self.gpl, self.fs, self.cfg, self.base if match else None,
+                                        spectrum_decim=decim))
+        if decim:  # mesmo pacote SPECTRUM do firmware (edge_monitor.c)
+            import struct
+
+            self._next_spec = t_sig + self.spectrum_period
+            seq = int.from_bytes(m[0:4], "little")
+            hdr = struct.pack("<IfHHBB2xff", seq, self.fs, self.n, (self.n // 2) // decim, decim, self.cfg[4],
+                              -104.0, 0.5)
+            self.spectrum_pkt = encode_packet(PKT_SPECTRUM, self.node_id, hdr + self.core.spectrum, odr_hz=0,
+                                              sensor_type=0)
         if self.base is not None and not match:
             m[7] |= 0x10  # baseline de outra janela: ignorada
         outputs, state = self.cfg[6], m[6]
@@ -302,6 +318,11 @@ class SimulatedEsp32(threading.Thread):
         self._stop = threading.Event()
         self._replies: queue.Queue[bytes] = queue.Queue()
         self._cmd_parser = StreamParser(accept=COMMAND_TYPES)
+        if link == "can":  # como o firmware: espectro 1x/s por mancal so pela CAN,
+            for c in self.chs:  # com os mancais defasados em meio periodo
+                if c.edge is not None:
+                    c.edge.spectrum_period = 1.0
+                    c.edge._next_spec = 0.5 * (c.node_id - 1)
 
     def stop(self) -> None:
         self._stop.set()
@@ -348,6 +369,7 @@ class SimulatedEsp32(threading.Thread):
 
             bus = can.Bus(interface="virtual", channel=self.can_channel, receive_own_messages=False)
         bulk = b""
+        spec = b""
         t0 = time.monotonic()
         first = {c.node_id: 0 for c in self.chs}
         count = {c.node_id: 0 for c in self.chs}
@@ -366,6 +388,10 @@ class SimulatedEsp32(threading.Thread):
                                                  sensor_type=c.sensor.code)
                         if c.edge is not None:
                             m = c.edge.feed(counts, ts)
+                            if c.edge.spectrum_pkt:
+                                if not spec:  # cano livre (senao, como no firmware, descarta)
+                                    spec = c.edge.spectrum_pkt
+                                c.edge.spectrum_pkt = b""
                             if m:
                                 count[c.node_id] += 1
                                 if self.link == "usb" or count[c.node_id] % self.metrics_div == 0:
@@ -417,11 +443,15 @@ class SimulatedEsp32(threading.Thread):
                         next_status = now + 0.1
                     for i in range(0, len(out), 8):
                         send(self.base + 0xC, out[i:i + 8])
-                    for _ in range(60):  # snapshot aos poucos (~1500 frames/s)
-                        if not bulk:
-                            break
+                    budget = 40  # ~1000 frames/s: espectro primeiro, snapshot com o resto
+                    while budget and spec:
+                        send(self.base + 0xE, spec[:8])
+                        spec = spec[8:]
+                        budget -= 1
+                    while budget and bulk:
                         send(self.base + 0xF, bulk[:8])
                         bulk = bulk[8:]
+                        budget -= 1
                 self._stop.wait(0.04)
         finally:
             if bus is not None:

@@ -105,6 +105,17 @@ class NodePanel(QtWidgets.QGroupBox):
             self.cells[("dom_amp", ax)].setText(f"{ar.dom_amp:.4f} {u}")
         self.overall.setText(f"RMS global: {res.overall_rms:.4f} {u}")
 
+    def show_edge_metrics(self, m, unit: str) -> None:
+        """Mesmos indicadores, mas calculados pelo ESP32 (modo CAN, sem amostras brutas)."""
+        k = 9.80665 if unit == "m/s²" else 1.0
+        for i, ax in enumerate(AXES):
+            self.cells[("rms", ax)].setText(f"{m.rms[i] * k:.4f} {unit}")
+            self.cells[("p2p", ax)].setText(f"{m.p2p[i] * k:.4f} {unit}")
+            self.cells[("kurt", ax)].setText(f"{m.kurtosis[i]:.2f}")
+            self.cells[("dom", ax)].setText(f"{m.dom_hz[i]:.1f} Hz")
+            self.cells[("dom_amp", ax)].setText(f"{m.dom_amp[i] * k:.4f} {unit}")
+        self.overall.setText(f"RMS global: {m.overall_rms * k:.4f} {unit}  (calculado no ESP32)")
+
     def set_status(self, text: str, level: str) -> None:
         icon = {"good": "●", "warning": "▲", "serious": "▲", "critical": "■"}[level]
         self.status.setText(f"<span style='color:{STATUS[level]}'>{icon}</span> {text}")
@@ -352,7 +363,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 ("Ler config", lambda: self._edge_cmd(CMD_GET_CONFIG)),
                 ("Rearmar", lambda: self._edge_cmd(CMD_RESET_ALARM)),
                 ("Testar buzzer", lambda: self._edge_cmd(CMD_TEST_OUTPUT, b"\x01")),
-                ("Testar parada…", self.edge_test_trip)]
+                ("Testar parada…", self.edge_test_trip),
+                ("Snapshot (sinal bruto)", self.request_snapshots)]
         bar.addWidget(lb)
         for text, fn in btns:
             b = QtWidgets.QPushButton(text)
@@ -622,7 +634,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.bw_lines[nid].setValue(bw)
             self.bw_lines[nid].setVisible(bw < 0.95 * node.fs_nominal / 2)
 
-            # pela CAN so ha trechos continuos do tamanho do snapshot (2048 amostras)
+            # Pela CAN: indicadores e espectro vem prontos do ESP32
+            if node.snapshot_mode and node.edge is not None:
+                self._show_from_esp32(nid, node, panel, unit, axis_sel, k_unit)
+                continue
             limit = self.hub.contiguous_limit(nid)
             res = analyze(node, min(n, limit) if limit else n, win, unit)
             if res is None:
@@ -680,6 +695,43 @@ class MainWindow(QtWidgets.QMainWindow):
         warn = f" · {self.hub.warnings[-1]}" if self.hub.warnings else ""
         if not self.statusBar().currentMessage() or rec or cap:
             self.statusBar().showMessage(f"portas: {self.hub.port_map}{rec}{cap}{warn}")
+
+    def _show_from_esp32(self, nid, node, panel, unit, axis_sel, k_unit) -> None:
+        m = node.edge
+        panel.show_edge_metrics(m, unit)
+        panel.baseline.setText(
+            f"Δ baseline (no ESP32): <b>{m.base_delta_db:+.1f} dB</b> em {m.base_band_hz:.0f} Hz"
+            if m.has_baseline else f"<span style='color:{INK2}'>baseline no ESP32: —</span>")
+        panel.set_status("dados da CAN: indicadores e espectro calculados no ESP32", "good")
+        sp = node.edge_spectrum
+        if sp is None:
+            return
+        amps = {a: sp.amp[a] * k_unit for a in AXES}
+        amp = self._axis_amp(amps, axis_sel)
+        if axis_sel.startswith("XYZ"):
+            kk = 1 + int(np.argmax(amp[1:]))
+            f_dom, a_dom = sp.freqs[kk], amp[kk]
+        else:  # frequencia exata (interpolada) calculada pelo ESP32, melhor que a largura da raia
+            i = "xyz".index(axis_sel.lower())
+            f_dom, a_dom = m.dom_hz[i], m.dom_amp[i] * k_unit
+        amp = np.maximum(amp, 1e-7)
+        self.fft_curves[nid].setData(sp.freqs[1:], amp[1:])
+        self.fft_peaks[nid].setData([f_dom], [max(a_dom, 1e-7)])
+        lbl = self.fft_legend.getLabel(self.fft_curves[nid])
+        if lbl is not None:
+            lbl.setText(f"Mancal {nid} (ESP32) — pico {f_dom:.1f} Hz ({a_dom:.3g} {unit})")
+        if node.edge_spectrum_rx != getattr(self, "_spec_seen", {}).get(nid):
+            self.__dict__.setdefault("_spec_seen", {})[nid] = node.edge_spectrum_rx
+            self.spectro[nid].push(sp.freqs, amp / k_unit)
+            if self.tabs.currentIndex() == 1:
+                self.spectro[nid].redraw()
+
+    def request_snapshots(self) -> None:
+        """Pede o sinal bruto (2048 amostras) dos dois mancais, um de cada vez."""
+        ok = self.hub.request_snapshot(1)
+        QtCore.QTimer.singleShot(3500, lambda: self.hub.request_snapshot(2))
+        self.statusBar().showMessage("Snapshot pedido (sinal no tempo chega em ~2 s por mancal)" if ok
+                                     else "Snapshot só pela CAN (pela USB o sinal já chega contínuo)", 6000)
 
     def closeEvent(self, ev) -> None:
         if self.rec.recording:

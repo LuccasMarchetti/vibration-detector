@@ -35,8 +35,9 @@ def main(argv=None) -> int:
                     help="usa a rede CAN via python-can, ex.: slcan:COM5, gs_usb:0, socketcan:can0")
     ap.add_argument("--can-bitrate", type=int, default=500000)
     ap.add_argument("--can-base", type=lambda v: int(v, 0), default=0x300, help="ID base do ESP32 (menuconfig)")
-    ap.add_argument("--snapshot-period", type=float, default=2.0,
-                    help="CAN: segundos entre pedidos de snapshot (alterna os mancais); 0 = nunca")
+    ap.add_argument("--snapshot-period", type=float, default=0.0,
+                    help="CAN: segundos entre pedidos automaticos de snapshot de amostras brutas "
+                         "(alterna os mancais); 0 = so pelo botao da GUI. O espectro vem pronto do ESP32.")
     ap.add_argument("--simulate", action="store_true", help="usa dois mancais simulados")
     ap.add_argument("--sim-rpm", type=float, default=1770.0)
     ap.add_argument("--sim-sensors", default="lsm6ds3,lsm6ds3",
