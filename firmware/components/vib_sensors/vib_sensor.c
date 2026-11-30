@@ -125,7 +125,13 @@ esp_err_t vib_sensor_init(const vib_sensor_config_t *cfg, vib_sensor_t *s)
         .quadhd_io_num = -1,
         .max_transfer_sz = VS_MAX_CHUNK_BYTES + 4,
     };
-    ESP_RETURN_ON_ERROR(spi_bus_initialize(cfg->host, &bus, SPI_DMA_CH_AUTO), TAG, "bus");
+    /* O barramento e compartilhado pelos dois sensores (um CS para cada):
+     * so o primeiro vib_sensor_init() o inicializa. */
+    static bool bus_ready;
+    if (!bus_ready) {
+        ESP_RETURN_ON_ERROR(spi_bus_initialize(cfg->host, &bus, SPI_DMA_CH_AUTO), TAG, "bus");
+        bus_ready = true;
+    }
     vTaskDelay(pdMS_TO_TICKS(50)); /* tempo de partida dos sensores apos energizar */
 
     ESP_RETURN_ON_ERROR(add_device(s, cfg, PROBE_CLOCK_HZ), TAG, "probe dev");
@@ -135,7 +141,7 @@ esp_err_t vib_sensor_init(const vib_sensor_config_t *cfg, vib_sensor_t *s)
     s->spi = NULL;
 
     if (found == VIB_SENSOR_NONE) {
-        ESP_LOGE(TAG, "nenhum sensor respondeu (verifique a fiacao SPI)");
+        ESP_LOGE(TAG, "nenhum sensor respondeu no CS GPIO%d (verifique a fiacao SPI)", cfg->pin_cs);
         return ESP_ERR_NOT_FOUND;
     }
     if (cfg->forced != VIB_SENSOR_NONE && cfg->forced != found &&

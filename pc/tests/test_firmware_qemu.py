@@ -8,8 +8,8 @@ Opcional: so roda com a variavel VIBMON_QEMU_URL definida. Como preparar:
         -nic user,model=open_eth -nographic -serial tcp::5555,server,nowait -monitor none
     VIBMON_QEMU_URL=socket://localhost:5555 python -m pytest tests/test_firmware_qemu.py -v
 
-No emulador nao ha sensor: o firmware deve responder aos comandos mesmo assim
-e reportar who_am_i = 0 no STATUS.
+No emulador nao ha sensor: o firmware deve responder aos comandos dos 2 mancais
+mesmo assim e reportar who_am_i = 0 no STATUS de cada um.
 """
 import os
 import time
@@ -18,7 +18,7 @@ import pytest
 
 from vibmon import edge
 from vibmon.edge import (CMD_CLEAR_BASE, CMD_GET_CONFIG, CMD_RESET_ALARM, CMD_SET_BASELINE, CMD_SET_CONFIG,
-                         CMD_TEST_OUTPUT, EdgeConfig, command, parse_ack, parse_config_reply)
+                         CMD_SNAPSHOT, CMD_TEST_OUTPUT, EdgeConfig, command, parse_ack, parse_config_reply)
 from vibmon.protocol import PKT_ACK, PKT_CONFIG, PKT_STATUS, StreamParser
 
 URL = os.environ.get("VIBMON_QEMU_URL")
@@ -29,7 +29,7 @@ pytestmark = pytest.mark.skipif(not URL, reason="defina VIBMON_QEMU_URL para tes
 def link():
     import serial
 
-    ser = serial.serial_for_url(URL, 921600, timeout=0.05)
+    ser = serial.serial_for_url(URL, 2000000, timeout=0.05)
     parser = StreamParser()
     node = 0
     statuses = []
@@ -58,9 +58,20 @@ def ask(link, cmd, payload=b"", node=None, timeout=2.0):
 
 def test_status_without_sensor(link):
     _, _, node, statuses = link
-    assert node in (1, 2)
-    assert statuses, "o firmware deve mandar STATUS (heartbeat) mesmo sem sensor"
-    assert statuses[-1].status()["who_am_i"] == 0
+    assert {p.node_id for p in statuses} == {1, 2}, "STATUS dos 2 mancais, mesmo sem sensor"
+    assert all(p.status()["who_am_i"] == 0 for p in statuses)
+
+
+def test_config_is_per_bearing(link):
+    c1, c2 = EdgeConfig(kurtosis_warn=7.0), EdgeConfig(kurtosis_warn=9.0)
+    assert parse_ack(ask(link, CMD_SET_CONFIG, c1.to_bytes(), node=1))[1] == 0
+    assert parse_ack(ask(link, CMD_SET_CONFIG, c2.to_bytes(), node=2))[1] == 0
+    assert parse_config_reply(ask(link, CMD_GET_CONFIG, node=1))[0].kurtosis_warn == 7.0
+    assert parse_config_reply(ask(link, CMD_GET_CONFIG, node=2))[0].kurtosis_warn == 9.0
+
+
+def test_snapshot_without_sensor_is_unavailable(link):
+    assert parse_ack(ask(link, CMD_SNAPSHOT, (2048).to_bytes(2, "little"), node=1))[1] == 5
 
 
 def test_config_roundtrip_and_validation(link):
@@ -104,6 +115,5 @@ def test_misc_commands(link):
     assert parse_ack(ask(link, 0x8F))[1] == 3                         # comando desconhecido
 
 
-def test_command_for_other_node_is_ignored(link):
-    _, _, node, _ = link
-    assert ask(link, CMD_RESET_ALARM, node=3 - node, timeout=1.0) is None
+def test_command_for_other_esp32_is_ignored(link):
+    assert ask(link, CMD_RESET_ALARM, node=3, timeout=1.0) is None  # mancal 3 = outro ESP32

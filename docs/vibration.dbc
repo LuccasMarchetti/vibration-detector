@@ -1,0 +1,54 @@
+VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: VIB PC MOTOR
+
+BO_ 768 VIB_STATUS_M1: 8 VIB
+ SG_ State : 0|8@1+ (1,0) [0|3] "" PC,MOTOR
+ SG_ Latched : 8|1@1+ (1,0) [0|1] "" PC,MOTOR
+ SG_ HasBaseline : 9|1@1+ (1,0) [0|1] "" PC
+ SG_ Silenced : 10|1@1+ (1,0) [0|1] "" PC
+ SG_ TripOutput : 11|1@1+ (1,0) [0|1] "" PC,MOTOR
+ SG_ BaselineMismatch : 12|1@1+ (1,0) [0|1] "" PC
+ SG_ RmsOverall : 16|16@1+ (0.0001,0) [0|6.5535] "g" PC,MOTOR
+ SG_ DomFreq : 32|16@1+ (0.1,0) [0|6553.5] "Hz" PC
+ SG_ BaselineDelta : 48|8@1- (1,0) [-128|127] "dB" PC
+ SG_ Kurtosis : 56|8@1+ (0.1,0) [0|25.5] "" PC
+
+BO_ 769 VIB_STATUS_M2: 8 VIB
+ SG_ State : 0|8@1+ (1,0) [0|3] "" PC,MOTOR
+ SG_ Latched : 8|1@1+ (1,0) [0|1] "" PC,MOTOR
+ SG_ HasBaseline : 9|1@1+ (1,0) [0|1] "" PC
+ SG_ Silenced : 10|1@1+ (1,0) [0|1] "" PC
+ SG_ TripOutput : 11|1@1+ (1,0) [0|1] "" PC,MOTOR
+ SG_ BaselineMismatch : 12|1@1+ (1,0) [0|1] "" PC
+ SG_ RmsOverall : 16|16@1+ (0.0001,0) [0|6.5535] "g" PC,MOTOR
+ SG_ DomFreq : 32|16@1+ (0.1,0) [0|6553.5] "Hz" PC
+ SG_ BaselineDelta : 48|8@1- (1,0) [-128|127] "dB" PC
+ SG_ Kurtosis : 56|8@1+ (0.1,0) [0|25.5] "" PC
+
+BO_ 780 VIB_STREAM_TX: 8 VIB
+ SG_ Bytes : 0|64@1+ (1,0) [0|0] "" PC
+
+BO_ 781 VIB_STREAM_RX: 8 PC
+ SG_ Bytes : 0|64@1+ (1,0) [0|0] "" VIB
+
+BO_ 783 VIB_BULK_TX: 8 VIB
+ SG_ Bytes : 0|64@1+ (1,0) [0|0] "" PC
+
+CM_ BO_ 768 "Estado do mancal 1 (ID = base 0x300 + 0). 10 Hz e na hora em que o estado muda.";
+CM_ BO_ 769 "Estado do mancal 2 (ID = base 0x300 + 1).";
+CM_ BO_ 780 "Bytes do protocolo vibmon (METRICS, STATUS, ACK, CONFIG), 8 por frame. Ver docs/PROTOCOLO.md.";
+CM_ BO_ 781 "Comandos do PC para o ESP32 (bytes do protocolo vibmon).";
+CM_ BO_ 783 "Snapshots de amostras brutas (pacotes DATA), prioridade mais baixa.";
+CM_ SG_ 768 State "0 OK, 1 ALERTA, 2 PARADA, 3 FALHA (sensor ausente/sem dados)";
+CM_ SG_ 768 TripOutput "1 = o ESP32 acionou a saida de parada do motor";
+CM_ SG_ 768 RmsOverall "RMS global sqrt(x^2+y^2+z^2) da ultima janela";
+CM_ SG_ 768 DomFreq "Frequencia dominante do eixo com o maior pico";
+CM_ SG_ 768 BaselineDelta "Maior aumento de uma banda de 1/3 de oitava em relacao a baseline";
+
+VAL_ 768 State 0 "OK" 1 "ALERTA" 2 "PARADA" 3 "FALHA" ;
+VAL_ 769 State 0 "OK" 1 "ALERTA" 2 "PARADA" 3 "FALHA" ;

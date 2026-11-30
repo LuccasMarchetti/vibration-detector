@@ -1,11 +1,12 @@
 /*
- * main.c — No de aquisicao de vibracao (1 ESP32 + 1 LSM6DS3 por mancal)
+ * main.c — no de monitoramento de vibracao: 1 ESP32 + 2 acelerometros (1 por mancal).
  *
- *   Core 1: acquisition_task  (INT1 -> SPI burst read da FIFO)
- *   Core 0: usb_task          (empacota + CRC -> UART0/USB)
- *
- * O mesmo binario serve para os dois mancais: o ID vem do pino de selecao
- * (ver node_id.c) ou do menuconfig.
+ * Ordem de partida:
+ *   1. NVS e alarme local (saida de parada ja em "motor liberado")
+ *   2. pool de blocos para a USB (so se VIB_USB_RAW)
+ *   3. links: USB (sempre) e CAN (se VIB_CAN_ENABLE)
+ *   4. sensores e aquisicao
+ * Visao geral das partes: app.h. Pinos: idf.py menuconfig -> "Vibration Node".
  */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -13,33 +14,19 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
+#include "sdkconfig.h"
 #include "edge_monitor.h"
 #include "app.h"
 
 static const char *TAG = "main";
 
-vib_stats_t g_stats;
+vib_node_info_t g_node[VIB_NODES];
 QueueHandle_t g_free_q;
 QueueHandle_t g_tx_q;
 
-void app_main(void)
+static void make_usb_pool(void)
 {
-    g_stats.node_id = node_id_detect();
-
-    /* NVS guarda a configuracao do alarme local e a baseline */
-    esp_err_t nerr = nvs_flash_init();
-    if (nerr == ESP_ERR_NVS_NO_FREE_PAGES || nerr == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        nvs_flash_erase();
-        nerr = nvs_flash_init();
-    }
-    if (nerr != ESP_OK) {
-        ESP_LOGE(TAG, "NVS indisponivel: %s", esp_err_to_name(nerr));
-    }
-    /* Cedo: coloca a saida de parada no estado "motor liberado" logo no boot */
-    if (edge_monitor_init(g_stats.node_id) != ESP_OK) {
-        ESP_LOGE(TAG, "alarme local nao iniciado (memoria)");
-    }
-
+#if CONFIG_VIB_USB_RAW
     g_free_q = xQueueCreate(VIB_POOL_BLOCKS, sizeof(vib_block_t *));
     g_tx_q = xQueueCreate(VIB_POOL_BLOCKS, sizeof(vib_block_t *));
     for (int i = 0; i < VIB_POOL_BLOCKS; i++) {
@@ -47,16 +34,34 @@ void app_main(void)
         ESP_ERROR_CHECK(b ? ESP_OK : ESP_ERR_NO_MEM);
         xQueueSend(g_free_q, &b, 0);
     }
+#endif
+}
 
-    /* O link USB sobe primeiro: mesmo sem sensor o PC recebe STATUS com
-     * who_am_i = 0, o que ajuda a diagnosticar problemas de fiacao. */
-    ESP_ERROR_CHECK(usb_link_start());
-
-    esp_err_t err = acquisition_start();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Falha na aquisicao: %s — verifique o sensor", esp_err_to_name(err));
-        edge_monitor_set_sensor(-1.0f, 0.0f); /* buzzer avisa: sem sensor */
-    } else {
-        edge_monitor_set_sensor((float)g_stats.odr_hz, (float)g_stats.full_scale_g / 32768.0f);
+void app_main(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        err = nvs_flash_init();
     }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "NVS indisponivel: %s", esp_err_to_name(err));
+    }
+    if (edge_monitor_init() != ESP_OK) {
+        ESP_LOGE(TAG, "alarme local nao iniciado (memoria)");
+    }
+
+    make_usb_pool();
+    /* Links antes dos sensores: mesmo sem sensor o PC recebe STATUS com
+     * who_am_i = 0, o que ajuda a diagnosticar a fiacao. */
+    ESP_ERROR_CHECK(usb_link_start());
+#if CONFIG_VIB_CAN_ENABLE
+    if (can_link_start() != ESP_OK) {
+        ESP_LOGE(TAG, "CAN indisponivel; seguindo so com a USB");
+    }
+#endif
+
+    int found = acquisition_start();
+    ESP_LOGI(TAG, "%d de %d sensores encontrados; memoria livre: %u bytes", found, VIB_NODES,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
 }

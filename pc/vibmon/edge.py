@@ -3,11 +3,12 @@
 Espelho de firmware/components/vib_protocol/include/vib_protocol.h
 (vib_edge_config_t, vib_edge_baseline_t, vib_edge_metrics_t, comandos 0x8x).
 
-Linha de comando (com a GUI FECHADA, pois ela ocupa as portas):
+Linha de comando (com a GUI FECHADA, pois ela ocupa a porta). Vale para os 2 mancais
+do ESP32, ou so um com --mancal 1/2; pela USB (porta) ou pela CAN (--can):
     python -m vibmon.edge COM3 --show
     python -m vibmon.edge COM3 --config config/edge.example.json
-    python -m vibmon.edge COM3 --baseline baselines/1200rpm.json
-    python -m vibmon.edge COM3 --reset
+    python -m vibmon.edge --can slcan:COM5 --baseline baselines/1200rpm.json
+    python -m vibmon.edge COM3 --mancal 2 --reset
     python -m vibmon.edge COM3 --test buzzer
 """
 from __future__ import annotations
@@ -20,7 +21,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .protocol import (PKT_ACK, PKT_CONFIG, PKT_METRICS, Packet, StreamParser, encode_packet)
+from .protocol import PKT_ACK, PKT_CONFIG, Packet, encode_packet
 
 CMD_SET_CONFIG = 0x81
 CMD_SET_BASELINE = 0x82
@@ -28,8 +29,10 @@ CMD_CLEAR_BASE = 0x83
 CMD_RESET_ALARM = 0x84
 CMD_GET_CONFIG = 0x85
 CMD_TEST_OUTPUT = 0x86
+CMD_SNAPSHOT = 0x87  # payload uint16 n (<= 2048): resposta = ACK + pacote DATA
 CMD_NAMES = {CMD_SET_CONFIG: "SET_CONFIG", CMD_SET_BASELINE: "SET_BASELINE", CMD_CLEAR_BASE: "CLEAR_BASE",
-             CMD_RESET_ALARM: "RESET_ALARM", CMD_GET_CONFIG: "GET_CONFIG", CMD_TEST_OUTPUT: "TEST_OUTPUT"}
+             CMD_RESET_ALARM: "RESET_ALARM", CMD_GET_CONFIG: "GET_CONFIG", CMD_TEST_OUTPUT: "TEST_OUTPUT",
+             CMD_SNAPSHOT: "SNAPSHOT"}
 ACK_TEXT = {0: "ok", 1: "tamanho inválido", 2: "valor inválido", 3: "comando desconhecido",
             4: "erro ao gravar na NVS", 5: "indisponível"}
 
@@ -215,89 +218,113 @@ def parse_config_reply(pkt: Packet) -> tuple[EdgeConfig, int]:
 
 
 # ---------------------------------------------------------------------------- CLI
-def _transact(ser, parser: StreamParser, pkt: bytes, cmd: int, timeout: float = 2.0) -> list[Packet]:
-    ser.write(pkt)
-    got = []
+def ask(hub, node_id: int, cmd: int, payload: bytes = b"", timeout: float = 3.0) -> Packet | None:
+    """Envia um comando a um mancal e espera a resposta (ACK ou, para GET_CONFIG, CONFIG)."""
+    node = hub.nodes[node_id]
+    node.replies.clear()
+    if not hub.send_command(node_id, command(cmd, node_id, payload)):
+        return None
     t_end = time.monotonic() + timeout
     while time.monotonic() < t_end:
-        for p in parser.feed(ser.read(4096)):
-            if p.type in (PKT_ACK, PKT_CONFIG):
-                got.append(p)
-                if (p.type == PKT_ACK and p.payload[0] == cmd) or (p.type == PKT_CONFIG and cmd == CMD_GET_CONFIG):
-                    return got
-    return got
+        for p in list(node.replies):
+            if p.type == PKT_CONFIG and cmd == CMD_GET_CONFIG:
+                return p
+            if p.type == PKT_ACK and p.payload[0] == cmd:
+                return p
+        time.sleep(0.02)
+    return None
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("port")
-    ap.add_argument("--baud", type=int, default=921600)
-    ap.add_argument("--show", action="store_true", help="mostra a configuracao atual do ESP32")
+    ap.add_argument("port", nargs="?", help="porta serial do ESP32 (ou use --can)")
+    ap.add_argument("--baud", type=int, default=2000000)
+    ap.add_argument("--can", metavar="INTERFACE:CANAL", help="pela rede CAN, ex.: slcan:COM5")
+    ap.add_argument("--can-bitrate", type=int, default=500000)
+    ap.add_argument("--can-base", type=lambda v: int(v, 0), default=0x300)
+    ap.add_argument("--mancal", type=int, choices=(1, 2), action="append",
+                    help="so este mancal (repita para os dois; padrao: os dois)")
+    ap.add_argument("--show", action="store_true", help="mostra a configuracao atual")
     ap.add_argument("--config", help="envia e grava a configuracao (JSON)")
-    ap.add_argument("--baseline", help="envia e grava a baseline (JSON do vibmon) do mancal deste ESP32")
+    ap.add_argument("--baseline", help="envia e grava a baseline (JSON do vibmon)")
     ap.add_argument("--clear-baseline", action="store_true")
     ap.add_argument("--reset", action="store_true", help="rearma a parada travada")
     ap.add_argument("--test", choices=("buzzer", "parada"), help="aciona a saida por 1-2 s")
-    ap.add_argument("--watch", type=float, default=0, metavar="S", help="mostra METRICS por S segundos")
+    ap.add_argument("--watch", type=float, default=0, metavar="S", help="mostra os resultados por S segundos")
     a = ap.parse_args(argv)
+    if not a.port and not a.can:
+        ap.error("informe a porta serial ou --can")
 
-    import serial
+    from .hub import AcquisitionHub
 
-    parser = StreamParser()
-    with serial.serial_for_url(a.port, a.baud, timeout=0.05) as ser:
-        ser.dtr = False
-        ser.rts = False
-        node = 0
-        t_end = time.monotonic() + 3
-        while not node and time.monotonic() < t_end:  # descobre o mancal pelo trafego
-            for p in parser.feed(ser.read(4096)):
-                node = p.node_id
-        print(f"ESP32 na porta {a.port}: mancal {node or '?'}")
+    hub = AcquisitionHub(buffer_seconds=2)
+    if a.can:
+        hub.add_can(a.can, a.can_bitrate, a.can_base, snapshot_period=0)
+    else:
+        hub.add_serial(a.port, a.baud)
+    hub.start()
+    try:
+        t_end = time.monotonic() + 4
+        while len(hub.node_port) < 2 and time.monotonic() < t_end:  # descobre os mancais pelo trafego
+            time.sleep(0.05)
+        nodes = sorted(set(a.mancal or hub.node_port))
+        if not nodes:
+            print("nenhum ESP32 respondeu (porta, baud ou ID base errados?)")
+            return 1
+        print("mancais encontrados:", ", ".join(f"{n} ({hub.node_port[n]})" for n in sorted(hub.node_port)))
 
-        def run(cmd, payload=b""):
-            for p in _transact(ser, parser, command(cmd, node, payload), cmd):
-                if p.type == PKT_ACK:
-                    c, st, _ = parse_ack(p)
-                    print(f"  {CMD_NAMES.get(c, hex(c))}: {ACK_TEXT.get(st, st)}")
-                    return st == 0
-                if p.type == PKT_CONFIG:
-                    cfg, nb = parse_config_reply(p)
-                    print(json.dumps(cfg.to_json(), indent=2, ensure_ascii=False))
-                    print(f"  baseline no ESP32: {nb} bandas" if nb else "  sem baseline no ESP32")
-                    return True
-            print("  sem resposta (firmware antigo ou porta errada?)")
-            return False
+        def run(nid, cmd, payload=b""):
+            p = ask(hub, nid, cmd, payload)
+            if p is None:
+                print(f"  mancal {nid}: sem resposta")
+            elif p.type == PKT_ACK:
+                c, st, _ = parse_ack(p)
+                print(f"  mancal {nid}: {CMD_NAMES.get(c, hex(c))}: {ACK_TEXT.get(st, st)}")
+            else:
+                cfg, nb = parse_config_reply(p)
+                print(f"  mancal {nid}:")
+                print(json.dumps(cfg.to_json(), indent=2, ensure_ascii=False))
+                print(f"  baseline no ESP32: {nb} bandas" if nb else "  sem baseline no ESP32")
+            return p
 
-        if a.config:
-            run(CMD_SET_CONFIG, EdgeConfig.load(a.config).to_bytes())
-        if a.baseline:
-            from .baseline import Baseline
+        for nid in nodes:
+            if a.config:
+                run(nid, CMD_SET_CONFIG, EdgeConfig.load(a.config).to_bytes())
+            if a.baseline:
+                from .baseline import Baseline
 
-            b = Baseline.load(a.baseline)
-            if node not in b.nodes:
-                raise SystemExit(f"a baseline nao tem dados do mancal {node}")
-            # a baseline precisa ser a da janela configurada no ESP32
-            cfg = next((parse_config_reply(p)[0] for p in _transact(ser, parser, command(CMD_GET_CONFIG, node),
-                                                                     CMD_GET_CONFIG) if p.type == PKT_CONFIG), None)
-            if cfg is None:
-                raise SystemExit("o ESP32 nao respondeu ao GET_CONFIG")
-            run(CMD_SET_BASELINE, baseline_payload(b.nodes[node], cfg.n_window, cfg.window))
-        if a.clear_baseline:
-            run(CMD_CLEAR_BASE)
-        if a.reset:
-            run(CMD_RESET_ALARM)
-        if a.test:
-            run(CMD_TEST_OUTPUT, bytes([1 if a.test == "buzzer" else 2]))
-        if a.show or not any((a.config, a.baseline, a.clear_baseline, a.reset, a.test, a.watch)):
-            run(CMD_GET_CONFIG)
+                b = Baseline.load(a.baseline)
+                if nid not in b.nodes:
+                    print(f"  mancal {nid}: a baseline nao tem dados deste mancal")
+                else:
+                    p = ask(hub, nid, CMD_GET_CONFIG)  # a baseline precisa ser a da janela do ESP32
+                    if p is None:
+                        print(f"  mancal {nid}: sem resposta ao GET_CONFIG")
+                    else:
+                        cfg, _ = parse_config_reply(p)
+                        run(nid, CMD_SET_BASELINE, baseline_payload(b.nodes[nid], cfg.n_window, cfg.window))
+            if a.clear_baseline:
+                run(nid, CMD_CLEAR_BASE)
+            if a.reset:
+                run(nid, CMD_RESET_ALARM)
+            if a.show or not any((a.config, a.baseline, a.clear_baseline, a.reset, a.test, a.watch)):
+                run(nid, CMD_GET_CONFIG)
+        if a.test:  # as saidas sao do ESP32 (uma so para os dois mancais)
+            run(nodes[0], CMD_TEST_OUTPUT, bytes([1 if a.test == "buzzer" else 2]))
+
+        seen = {}
         t_end = time.monotonic() + a.watch
         while time.monotonic() < t_end:
-            for p in parser.feed(ser.read(4096)):
-                if p.type == PKT_METRICS:
-                    m = EdgeMetrics.from_bytes(p.payload)
-                    print(f"#{m.window_seq} {m.state_text:7s} RMS={m.overall_rms:.4f} g "
+            for nid in nodes:
+                m = hub.nodes[nid].edge
+                if m is not None and seen.get(nid) != m.window_seq:
+                    seen[nid] = m.window_seq
+                    print(f"M{nid} #{m.window_seq} {m.state_text:7s} RMS={m.overall_rms:.4f} g "
                           f"f=({m.dom_hz[0]:.1f}, {m.dom_hz[1]:.1f}, {m.dom_hz[2]:.1f}) Hz "
                           f"Δbase={m.base_delta_db:+.1f} dB {', '.join(m.active_rules)}")
+            time.sleep(0.05)
+    finally:
+        hub.stop()
     return 0
 
 

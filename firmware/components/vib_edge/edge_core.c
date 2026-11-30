@@ -18,12 +18,14 @@ static int is_pow2(int n)
     return n > 0 && (n & (n - 1)) == 0;
 }
 
-int edge_core_init(edge_core_t *c, int n, int window_type, void *mem)
+int edge_core_bind(edge_core_t *c, int n, int window_type, void *mem)
 {
     if (!is_pow2(n) || n < 64 || n > EDGE_MAX_N || window_type < 0 || window_type > 2 || !mem) {
         return -1;
     }
-    memset(c, 0, sizeof(*c));
+    if (c->n != n || c->window_type != window_type) {
+        c->ema_valid = 0; /* outra janela: a media das bandas recomeca */
+    }
     c->n = n;
     c->window_type = window_type;
     float *m = (float *)mem;
@@ -50,8 +52,14 @@ int edge_core_init(edge_core_t *c, int n, int window_type, void *mem)
         c->tw[2 * k] = cosf(ph);
         c->tw[2 * k + 1] = sinf(ph);
     }
-    c->trip_rule = 0xFF;
     return 0;
+}
+
+int edge_core_init(edge_core_t *c, int n, int window_type, void *mem)
+{
+    memset(c, 0, sizeof(*c));
+    c->trip_rule = 0xFF;
+    return edge_core_bind(c, n, window_type, mem);
 }
 
 void edge_core_reset_alarm(edge_core_t *c)

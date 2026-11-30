@@ -1,44 +1,38 @@
 {
   "firmware/components/vib_protocol/include/vib_protocol.h": {
-    "mtime": 1795557801.7860005,
-    "seen": 1795558177.702885,
-    "ast_hash": "12df18f0ac6f8e0914a3cae2b03ac776",
+    "mtime": 1796058766.3183792,
+    "seen": 1796059249.213936,
+    "ast_hash": "6417136b2935c90119589ffcda3e45c1",
     "semantic_hash": ""
   },
   "firmware/components/vib_protocol/vib_protocol.c": {
-    "mtime": 1795557021.1642673,
-    "seen": 1795558177.7028866,
-    "ast_hash": "6b229aa5e4eb8902cd01a0f387d4813f",
+    "mtime": 1796058016.423229,
+    "seen": 1796059249.213937,
+    "ast_hash": "fa81f5568856b84daef0cdc926224370",
     "semantic_hash": ""
   },
   "firmware/main/acquisition.c": {
-    "mtime": 1795557301.702602,
-    "seen": 1795558177.7028997,
-    "ast_hash": "a368cc9e0c99f1c400b5780d9112a648",
+    "mtime": 1796058253.1087458,
+    "seen": 1796059249.2139463,
+    "ast_hash": "e7fefcf6c7f76275871d9d18a1782e9c",
     "semantic_hash": ""
   },
   "firmware/main/app.h": {
-    "mtime": 1795556040.8076515,
-    "seen": 1795556821.7500353,
-    "ast_hash": "7a5890af83a112982c445bcce88019f0",
+    "mtime": 1796058253.106606,
+    "seen": 1796059249.2139473,
+    "ast_hash": "eaf26acc1162d0dbd5a8da7a16924564",
     "semantic_hash": ""
   },
   "firmware/main/main.c": {
-    "mtime": 1795557301.7024322,
-    "seen": 1795558177.7029023,
-    "ast_hash": "0fa086ed4df63b61ffb934c9f4d03c16",
-    "semantic_hash": ""
-  },
-  "firmware/main/node_id.c": {
-    "mtime": 1795453965.2151666,
-    "seen": 1795454968.940991,
-    "ast_hash": "8641cb41f92e89fb703be427835d4703",
+    "mtime": 1796058404.6942203,
+    "seen": 1796059249.2139497,
+    "ast_hash": "84aa9974e2afae59b077a4a4fb20066a",
     "semantic_hash": ""
   },
   "firmware/main/usb_link.c": {
-    "mtime": 1795557316.0089464,
-    "seen": 1795558177.7029045,
-    "ast_hash": "c96c49021b239e726bd87d8da1110061",
+    "mtime": 1796058404.6938968,
+    "seen": 1796059249.2139506,
+    "ast_hash": "28118505532351a213b5cb05e6360831",
     "semantic_hash": ""
   },
   "pc/config/thresholds.example.json": {
@@ -72,9 +66,9 @@
     "semantic_hash": ""
   },
   "pc/vibmon/__main__.py": {
-    "mtime": 1795557766.641414,
-    "seen": 1795558177.7029161,
-    "ast_hash": "744ade56d3bfc048fa1b739688bcaa08",
+    "mtime": 1796058812.5722601,
+    "seen": 1796059249.2139618,
+    "ast_hash": "ca7cb6636270fa9ee5d2761aef62a57a",
     "semantic_hash": ""
   },
   "pc/vibmon/alarms.py": {
@@ -102,27 +96,27 @@
     "semantic_hash": ""
   },
   "pc/vibmon/gui.py": {
-    "mtime": 1795557801.78968,
-    "seen": 1795558177.7029247,
-    "ast_hash": "1295efebea3e3b02306559a8662247e4",
+    "mtime": 1796059237.2837338,
+    "seen": 1796059249.2139695,
+    "ast_hash": "7964043692189e2df054fcf845b6b9b8",
     "semantic_hash": ""
   },
   "pc/vibmon/hub.py": {
-    "mtime": 1795557591.3506854,
-    "seen": 1795558177.7029257,
-    "ast_hash": "fe18be2fe32ba1f7b2b15bf5a7b4118e",
+    "mtime": 1796058692.264994,
+    "seen": 1796059249.2139704,
+    "ast_hash": "8749cc4dbbd1e4d23a3531dad2a436f8",
     "semantic_hash": ""
   },
   "pc/vibmon/node.py": {
-    "mtime": 1795557563.0599146,
-    "seen": 1795558177.7029266,
-    "ast_hash": "4e3e610f3e43f7882ce4f95274621c81",
+    "mtime": 1796058734.7275882,
+    "seen": 1796059249.2139711,
+    "ast_hash": "01cd1c77b63c6b14eda0f4ba7f46ffbd",
     "semantic_hash": ""
   },
   "pc/vibmon/protocol.py": {
-    "mtime": 1795557139.6800213,
-    "seen": 1795558177.7029276,
-    "ast_hash": "c5f4a367eb3a26ca648f586002e363ce",
+    "mtime": 1796058766.3200445,
+    "seen": 1796059249.2139719,
+    "ast_hash": "5deae4b6f18b4b5996f40f9506002f8c",
     "semantic_hash": ""
   },
   "pc/vibmon/recorder.py": {
@@ -132,9 +126,9 @@
     "semantic_hash": ""
   },
   "pc/vibmon/sources.py": {
-    "mtime": 1795557866.0134428,
-    "seen": 1795558177.7029312,
-    "ast_hash": "2b1751e7e98913c737d5325ba3886182",
+    "mtime": 1796058897.3021145,
+    "seen": 1796059249.2139745,
+    "ast_hash": "db21edd7a07ca276e1f7af38760fe90c",
     "semantic_hash": ""
   },
   "firmware/CMakeLists.txt": {
@@ -150,21 +144,21 @@
     "semantic_hash": ""
   },
   "firmware/main/CMakeLists.txt": {
-    "mtime": 1795557301.7017453,
-    "seen": 1795558177.7029407,
-    "ast_hash": "e8e82a4b8be81ab5b956903d028bd521",
+    "mtime": 1796058404.7060773,
+    "seen": 1796059249.2139835,
+    "ast_hash": "8d9960fb8564c9ffe02265fb2aea5718",
     "semantic_hash": ""
   },
   "pc/requirements-dev.txt": {
-    "mtime": 1795454717.7450993,
-    "seen": 1795454968.9410152,
-    "ast_hash": "401510cd75dbbb5e69587b60376f70aa",
+    "mtime": 1796059194.269303,
+    "seen": 1796059249.2139843,
+    "ast_hash": "e774fc3b01fe43945fe4560730015de1",
     "semantic_hash": ""
   },
   "pc/requirements.txt": {
-    "mtime": 1795454717.7430353,
-    "seen": 1795454968.9410164,
-    "ast_hash": "0dc2e0fb1939ec58f1d47db8b910c566",
+    "mtime": 1796059194.2691464,
+    "seen": 1796059249.213985,
+    "ast_hash": "36ce009f79d391c03ab30d7206e33f55",
     "semantic_hash": ""
   },
   ".claude/settings.json": {
@@ -174,27 +168,27 @@
     "semantic_hash": ""
   },
   "CLAUDE.md": {
-    "mtime": 1795558033.029706,
-    "seen": 1795558177.7029321,
-    "ast_hash": "dff3847f964ae8efb1e051d1cc6af0ea",
+    "mtime": 1796059194.2689476,
+    "seen": 1796059249.2139757,
+    "ast_hash": "c55e0a836ce7c7aa9d926cc73425b008",
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1795558033.0293145,
-    "seen": 1795558177.702933,
-    "ast_hash": "b47f18403481c3f921205210d7185719",
+    "mtime": 1796059194.2696455,
+    "seen": 1796059249.2139766,
+    "ast_hash": "15eff9570855c00f821bdcb49a5d5200",
     "semantic_hash": ""
   },
   "docs/PINAGEM.md": {
-    "mtime": 1795558033.027751,
-    "seen": 1795558177.7029343,
-    "ast_hash": "1b4cf6f9d0b036e32be583cfcb7e92f0",
+    "mtime": 1796059096.686245,
+    "seen": 1796059249.213978,
+    "ast_hash": "5bb8882fd0168f7ce721f077dcea2af3",
     "semantic_hash": ""
   },
   "docs/PROTOCOLO.md": {
-    "mtime": 1795558033.0281696,
-    "seen": 1795558177.7029352,
-    "ast_hash": "f0f5bf22476e9c0721bb8748091ee8fc",
+    "mtime": 1796059194.2687614,
+    "seen": 1796059249.2139788,
+    "ast_hash": "33d9a56fb439212b834fe4e53e46c099",
     "semantic_hash": ""
   },
   "firmware/components/vib_sensors/bmi160.c": {
@@ -210,9 +204,9 @@
     "semantic_hash": ""
   },
   "firmware/components/vib_sensors/include/vib_sensor.h": {
-    "mtime": 1795555950.5910528,
-    "seen": 1795556821.7500288,
-    "ast_hash": "480cff38dde677fcbe1d061bce8ee380",
+    "mtime": 1796058118.8128552,
+    "seen": 1796059249.2139418,
+    "ast_hash": "eeac45fbb6db4406a2a471bfeb2e1d30",
     "semantic_hash": ""
   },
   "firmware/components/vib_sensors/lsm6ds3.c": {
@@ -228,9 +222,9 @@
     "semantic_hash": ""
   },
   "firmware/components/vib_sensors/vib_sensor.c": {
-    "mtime": 1795556004.0253472,
-    "seen": 1795556821.7500322,
-    "ast_hash": "2116dfe50a957ab7cc8269864d83d679",
+    "mtime": 1796058562.903963,
+    "seen": 1796059249.2139452,
+    "ast_hash": "fe93b0643187a8d604b0dd87cd1e70ab",
     "semantic_hash": ""
   },
   "pc/tests/test_sensors_baseline.py": {
@@ -258,27 +252,27 @@
     "semantic_hash": ""
   },
   "firmware/components/vib_edge/edge_core.c": {
-    "mtime": 1795557865.9977267,
-    "seen": 1795558177.702876,
-    "ast_hash": "1161bb812cb43559767a241d5f52b07e",
+    "mtime": 1796057988.2009053,
+    "seen": 1796059249.2139282,
+    "ast_hash": "1cd1be3f5c009c611e43f912c5200a7e",
     "semantic_hash": ""
   },
   "firmware/components/vib_edge/edge_monitor.c": {
-    "mtime": 1795557801.7868397,
-    "seen": 1795558177.7028797,
-    "ast_hash": "1b443456fc4de5557edbd3f90c86125e",
+    "mtime": 1796058109.6302097,
+    "seen": 1796059249.2139318,
+    "ast_hash": "53fe0b49710c2612fbea911c2ca826be",
     "semantic_hash": ""
   },
   "firmware/components/vib_edge/include/edge_core.h": {
-    "mtime": 1795557866.0127866,
-    "seen": 1795558177.7028813,
-    "ast_hash": "3c976a1dc4bdf694c5430d615054ed3d",
+    "mtime": 1796057988.2011213,
+    "seen": 1796059249.2139332,
+    "ast_hash": "ef71eba657a7ff1244ea0344551430ee",
     "semantic_hash": ""
   },
   "firmware/components/vib_edge/include/edge_monitor.h": {
-    "mtime": 1795557301.7014225,
-    "seen": 1795558177.7028828,
-    "ast_hash": "482049a24b27876a068d76ca4df04b8f",
+    "mtime": 1796058039.5262072,
+    "seen": 1796059249.2139347,
+    "ast_hash": "529d8690380ef80240abff9fcc98f155",
     "semantic_hash": ""
   },
   "pc/config/edge.example.json": {
@@ -294,15 +288,15 @@
     "semantic_hash": ""
   },
   "pc/tests/test_firmware_qemu.py": {
-    "mtime": 1795557801.7899773,
-    "seen": 1795558177.7029102,
-    "ast_hash": "1b629069e258d7b87bfe9e50a998c4bb",
+    "mtime": 1796058918.8645904,
+    "seen": 1796059249.2139568,
+    "ast_hash": "0bde224c5d71f9ae1b456663e7977970",
     "semantic_hash": ""
   },
   "pc/vibmon/edge.py": {
-    "mtime": 1795557801.787096,
-    "seen": 1795558177.7029216,
-    "ast_hash": "28cdc648f067b7cca91091fd38becb02",
+    "mtime": 1796058833.1433837,
+    "seen": 1796059249.2139668,
+    "ast_hash": "ce65339678d3a444efd7ab62e7882832",
     "semantic_hash": ""
   },
   "pc/vibmon/edge_native.py": {
@@ -315,6 +309,30 @@
     "mtime": 1795557220.181645,
     "seen": 1795558177.7029371,
     "ast_hash": "d95190181a671e488e3cc8ea91437eac",
+    "semantic_hash": ""
+  },
+  "firmware/main/can_link.c": {
+    "mtime": 1796058692.2480266,
+    "seen": 1796059249.2139485,
+    "ast_hash": "cf56c24f732b9520b75668584072eb5f",
+    "semantic_hash": ""
+  },
+  "pc/tests/test_can.py": {
+    "mtime": 1796059052.46426,
+    "seen": 1796059249.2139537,
+    "ast_hash": "6c3d0f08abb5c3af0c481ad104a4e0d5",
+    "semantic_hash": ""
+  },
+  "pc/vibmon/canbus.py": {
+    "mtime": 1796058897.3028846,
+    "seen": 1796059249.2139654,
+    "ast_hash": "5f708918ba10e0ae8d542aba3c08a2da",
+    "semantic_hash": ""
+  },
+  "docs/CAN.md": {
+    "mtime": 1796059131.6702464,
+    "seen": 1796059249.2139773,
+    "ast_hash": "cf2f9230a47e10dd9c38e00c5d151468",
     "semantic_hash": ""
   }
 }

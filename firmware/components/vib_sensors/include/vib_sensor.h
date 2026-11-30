@@ -69,7 +69,8 @@ struct vib_sensor {
     uint16_t poll_ms;
 };
 
-/* Inicializa o barramento SPI, detecta o sensor e o configura. */
+/* Inicializa o barramento SPI (se ainda nao foi), detecta o sensor ligado ao
+ * CS cfg->pin_cs e o configura. Chame uma vez para cada sensor. */
 esp_err_t vib_sensor_init(const vib_sensor_config_t *cfg, vib_sensor_t *s);
 
 static inline esp_err_t vib_sensor_fifo_read(vib_sensor_t *s, int16_t *dst, uint32_t max_samples,

@@ -1,22 +1,25 @@
 /*
- * edge_monitor.c — task de DSP, NVS, buzzer, saida de parada e botao (ver edge_monitor.h).
+ * edge_monitor.c — analise local dos 2 mancais, NVS, buzzer, saida de parada e botao.
  *
- * Fluxo de dados:
- *   acquisition_task (Core 1, prio alta) --edge_monitor_feed()--> anel de amostras
- *   edge_task        (Core 1, prio baixa) copia as ultimas N amostras a cada N/2
- *                    novas, roda edge_core_analyze() e publica o resultado
- *   usb_task         (Core 0) envia os resultados ao PC (VIB_PKT_METRICS)
- *   esp_timer 50 ms  aciona buzzer / saida de parada e le o botao
+ * Fluxo de dados (ver edge_monitor.h):
+ *   acquisition_task (Core 1, prio alta) --edge_monitor_feed(ch)--> anel do canal
+ *   edge_task        (Core 1, prio baixa) a cada N/2 amostras novas de um canal,
+ *                    copia as ultimas N, roda edge_core_analyze() e entrega o
+ *                    resultado aos links (USB/CAN) pelas funcoes registradas
+ *   esp_timer 50 ms  combina o estado dos 2 mancais e aciona buzzer / parada
+ *
+ * Memoria: cada canal tem o seu anel (4096 amostras = 24 KB) e o seu estado de
+ * alarme; a area de trabalho da FFT (~37 KB) e UMA so, usada por um canal de
+ * cada vez (edge_core_bind).
  *
  * Concorrencia: o anel tem 4096 amostras e a janela no maximo 2048. Mesmo que a
  * aquisicao escreva um bloco inteiro (1364 amostras) durante a copia, a regiao
- * copiada nao e sobrescrita.
+ * copiada nao e sobrescrita; copy_latest() ainda confere isso.
  */
 #include <math.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
@@ -30,63 +33,80 @@
 
 static const char *TAG = "edge";
 
-#define RING 4096u /* amostras XYZ; potencia de 2 */
+#define RING 4096u /* amostras XYZ por canal; potencia de 2 */
 #define NVS_NS "vibedge"
 #define TICK_MS 50
 
-/* ---- configuracao (protegida por s_mtx) */
+typedef struct {
+    /* configuracao (protegida por s_mtx) */
+    vib_edge_config_t cfg;
+    vib_edge_baseline_t base;
+    uint32_t base_gen;
+    /* sensor e anel de amostras (escritos pela aquisicao) */
+    float odr, gpl;                /* odr < 0: sensor ausente */
+    int16_t *ring;                 /* RING * 3 */
+    volatile uint32_t w;           /* total de amostras escritas */
+    volatile uint32_t valid_from;  /* inicio do trecho continuo */
+    uint32_t notified_at;
+    volatile uint64_t last_t_us;
+    uint64_t fs_t0;
+    uint32_t fs_i0;
+    volatile float fs_est;
+    /* analise */
+    edge_core_t core;
+    bool core_ready;
+    uint32_t base_gen_seen;
+    vib_edge_metrics_t last;       /* ultimo resultado (protegido por s_mtx) */
+    volatile int64_t last_us;      /* quando saiu o ultimo resultado */
+    volatile uint8_t state;
+    volatile bool reset_req;
+} channel_t;
+
+static channel_t s_ch[EDGE_CHANNELS];
 static SemaphoreHandle_t s_mtx;
-static vib_edge_config_t s_cfg;
-static vib_edge_baseline_t s_base;
-static uint32_t s_base_gen;
-static uint8_t s_node;
-
-/* ---- sensor e anel de amostras */
-static float s_odr = 0, s_gpl = 0;
-static int16_t *s_ring;          /* RING * 3 */
-static volatile uint32_t s_w;    /* total de amostras escritas */
-static volatile uint32_t s_valid_from;
-static uint32_t s_notified_at;
 static TaskHandle_t s_task;
-static uint64_t s_fs_t0;
-static uint32_t s_fs_i0;
-static volatile float s_fs_est;
-
-/* ---- resultados e saidas */
-static QueueHandle_t s_metrics_q;
-static volatile uint8_t s_state = VIB_STATE_OK;
-static volatile bool s_latched, s_silenced, s_reset_req, s_trip_out;
-static volatile int64_t s_last_result_us;
+static edge_result_cb_t s_cb[2];
+static volatile bool s_silenced, s_trip_out;
 static volatile int64_t s_test_buzzer_until, s_test_trip_until;
-
-/* ================================================================ NVS */
 
 static int baseline_ok(const vib_edge_baseline_t *b);
 
+/* ================================================================ NVS (chaves cfg1/cfg2, base1/base2) */
+
 static void nvs_load(void)
 {
-    edge_default_config(&s_cfg);
-    memset(&s_base, 0, sizeof(s_base));
     nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) {
-        ESP_LOGI(TAG, "sem configuracao gravada: usando padrao");
-        return;
+    bool open = nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK;
+    for (int i = 0; i < EDGE_CHANNELS; i++) {
+        channel_t *c = &s_ch[i];
+        edge_default_config(&c->cfg);
+        memset(&c->base, 0, sizeof(c->base));
+        if (!open) {
+            continue;
+        }
+        char key[8];
+        vib_edge_config_t cfg;
+        size_t len = sizeof(cfg);
+        snprintf(key, sizeof(key), "cfg%d", i + 1);
+        if (nvs_get_blob(h, key, &cfg, &len) == ESP_OK && len == sizeof(cfg) && edge_validate_config(&cfg) == 0) {
+            c->cfg = cfg;
+        }
+        len = sizeof(c->base);
+        snprintf(key, sizeof(key), "base%d", i + 1);
+        if (nvs_get_blob(h, key, &c->base, &len) != ESP_OK || len != sizeof(c->base) || !baseline_ok(&c->base)) {
+            memset(&c->base, 0, sizeof(c->base));
+        }
+        ESP_LOGI(TAG, "mancal %d: baseline com %u bandas", i + 1, c->base.n_bands);
     }
-    vib_edge_config_t c;
-    size_t len = sizeof(c);
-    if (nvs_get_blob(h, "cfg", &c, &len) == ESP_OK && len == sizeof(c) && edge_validate_config(&c) == 0) {
-        s_cfg = c;
+    if (open) {
+        nvs_close(h);
     }
-    len = sizeof(s_base);
-    if (nvs_get_blob(h, "base", &s_base, &len) != ESP_OK || len != sizeof(s_base) || !baseline_ok(&s_base)) {
-        memset(&s_base, 0, sizeof(s_base));
-    }
-    nvs_close(h);
-    ESP_LOGI(TAG, "config carregada da NVS; baseline com %u bandas", s_base.n_bands);
 }
 
-static esp_err_t nvs_save(const char *key, const void *data, size_t len)
+static esp_err_t nvs_save(const char *what, int ch, const void *data, size_t len)
 {
+    char key[8];
+    snprintf(key, sizeof(key), "%s%d", what, ch + 1);
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
     if (err != ESP_OK) {
@@ -140,8 +160,7 @@ static void trip_output(bool stop_motor)
 static void outputs_init(void)
 {
 #if CONFIG_VIB_PIN_TRIP >= 0
-    /* Estado definido ANTES de virar saida: motor liberado. */
-    trip_output(false);
+    trip_output(false); /* estado definido ANTES de virar saida: motor liberado */
     gpio_config_t t = {.pin_bit_mask = 1ULL << CONFIG_VIB_PIN_TRIP, .mode = GPIO_MODE_OUTPUT};
     gpio_config(&t);
     trip_output(false);
@@ -156,14 +175,14 @@ static void outputs_init(void)
         .clk_cfg = LEDC_AUTO_CLK,
     };
     ledc_timer_config(&tm);
-    ledc_channel_config_t ch = {
+    ledc_channel_config_t chn = {
         .gpio_num = CONFIG_VIB_PIN_BUZZER,
         .speed_mode = LEDC_LOW_SPEED_MODE,
         .channel = LEDC_CHANNEL_0,
         .timer_sel = LEDC_TIMER_0,
         .duty = 0,
     };
-    ledc_channel_config(&ch);
+    ledc_channel_config(&chn);
 #else
     gpio_config_t b = {.pin_bit_mask = 1ULL << CONFIG_VIB_PIN_BUZZER, .mode = GPIO_MODE_OUTPUT};
     gpio_config(&b);
@@ -180,200 +199,240 @@ static void outputs_init(void)
 #endif
 }
 
-/* Roda a cada 50 ms (task do esp_timer). */
+/* Estado de um canal para as saidas: sem dados ha 3 s (ou sem sensor) conta como ALERTA. */
+static uint8_t channel_state(channel_t *c, int64_t now, bool *stale)
+{
+    *stale = c->cfg.enabled && (c->odr < 0 || (c->odr > 0 && now - c->last_us > 3000000));
+    if (!c->cfg.enabled || c->odr == 0) {
+        return VIB_STATE_OK; /* canal desligado ou sensor ainda nao informado */
+    }
+    return (*stale && c->state == VIB_STATE_OK) ? VIB_STATE_WARN : c->state;
+}
+
+/* Roda a cada 50 ms (task do esp_timer): combina os 2 mancais e aciona as saidas. */
 static void outputs_tick(void *arg)
 {
     static uint32_t tick;
-    static uint8_t prev_state = VIB_STATE_OK;
+    static uint8_t prev = VIB_STATE_OK;
     static int btn_prev = 1;
     tick++;
     int64_t now = esp_timer_get_time();
 
 #if CONFIG_VIB_PIN_ACK_BUTTON >= 0
     int btn = gpio_get_level(CONFIG_VIB_PIN_ACK_BUTTON);
-    if (btn == 0 && btn_prev == 1) { /* apertou: silencia e pede rearme */
+    if (btn == 0 && btn_prev == 1) { /* apertou: silencia e rearma os dois mancais */
         s_silenced = true;
-        s_reset_req = true;
+        for (int i = 0; i < EDGE_CHANNELS; i++) {
+            s_ch[i].reset_req = true;
+        }
     }
     btn_prev = btn;
 #endif
 
-    uint8_t outputs, enabled;
+    uint8_t buzz_state = VIB_STATE_OK; /* pior estado entre os canais com buzzer habilitado */
+    bool trip = now < s_test_trip_until;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
-    outputs = s_cfg.outputs;
-    enabled = s_cfg.enabled;
+    for (int i = 0; i < EDGE_CHANNELS; i++) {
+        channel_t *c = &s_ch[i];
+        bool stale;
+        uint8_t st = channel_state(c, now, &stale);
+        if ((c->cfg.outputs & VIB_OUT_BUZZER) && st > buzz_state) {
+            buzz_state = st;
+        }
+        if ((c->cfg.outputs & VIB_OUT_TRIP) && st == VIB_STATE_TRIP) {
+            trip = true;
+        }
+    }
     xSemaphoreGive(s_mtx);
 
-    uint8_t st = s_state;
-    /* sensor nao detectado, ou sem resultados novos ha 3 s com a analise ligada -> alerta */
-    bool stale = enabled && (s_odr < 0 || (s_odr > 0 && (now - s_last_result_us) > 3000000));
-    if (stale && st == VIB_STATE_OK) {
-        st = VIB_STATE_WARN;
+    if (buzz_state > prev || buzz_state == VIB_STATE_OK) {
+        s_silenced = false; /* evento mais grave (ou tudo normal): volta a tocar */
     }
-    if (st > prev_state) {
-        s_silenced = false; /* evento mais grave: volta a tocar */
-    }
-    if (st == VIB_STATE_OK) {
-        s_silenced = false;
-    }
-    prev_state = st;
+    prev = buzz_state;
 
-    /* saida de parada */
-    bool trip = ((outputs & VIB_OUT_TRIP) && st == VIB_STATE_TRIP) || now < s_test_trip_until;
     if (trip != s_trip_out) {
         trip_output(trip);
         if (trip) {
             ESP_LOGW(TAG, "SAIDA DE PARADA ACIONADA");
         }
     }
-
-    /* buzzer: PARADA = 250 ms liga/desliga; ALERTA = bip de 100 ms a cada 2 s */
+    /* PARADA = 250 ms liga/desliga; ALERTA = bip de 100 ms a cada 2 s */
     bool on = false;
-    if ((outputs & VIB_OUT_BUZZER) && !s_silenced) {
-        if (st == VIB_STATE_TRIP) {
+    if (!s_silenced) {
+        if (buzz_state == VIB_STATE_TRIP) {
             on = (tick / 5) % 2 == 0;
-        } else if (st == VIB_STATE_WARN) {
+        } else if (buzz_state == VIB_STATE_WARN) {
             on = (tick % 40) < 2;
         }
     }
-    if (now < s_test_buzzer_until) {
-        on = true;
-    }
-    buzzer(on);
+    buzzer(on || now < s_test_buzzer_until);
 }
 
 /* ================================================================ alimentacao (Core 1, prio alta) */
 
-void edge_monitor_feed(const int16_t *xyz, uint32_t n, uint64_t t_us, bool gap)
+void edge_monitor_feed(int ch, const int16_t *xyz, uint32_t n, uint64_t t_us, bool gap)
 {
-    if (!s_ring) {
+    if (ch < 0 || ch >= EDGE_CHANNELS || !s_ch[ch].ring) {
         return;
     }
-    uint32_t w = s_w;
+    channel_t *c = &s_ch[ch];
+    uint32_t w = c->w;
     if (gap) {
-        s_valid_from = w; /* janelas nao podem atravessar a lacuna */
-        s_fs_t0 = 0;
+        c->valid_from = w; /* janelas nao podem atravessar a lacuna */
+        c->fs_t0 = 0;
         return;
     }
     for (uint32_t i = 0; i < n; i++) {
         uint32_t k = (w + i) & (RING - 1);
-        s_ring[3 * k] = xyz[3 * i];
-        s_ring[3 * k + 1] = xyz[3 * i + 1];
-        s_ring[3 * k + 2] = xyz[3 * i + 2];
+        c->ring[3 * k] = xyz[3 * i];
+        c->ring[3 * k + 1] = xyz[3 * i + 1];
+        c->ring[3 * k + 2] = xyz[3 * i + 2];
     }
     w += n;
-    s_w = w;
+    c->w = w;
+    c->last_t_us = t_us;
 
     /* taxa real: (amostras) / (tempo) num intervalo longo */
-    if (s_fs_t0 == 0) {
-        s_fs_t0 = t_us;
-        s_fs_i0 = w;
-    } else if (t_us - s_fs_t0 > 2000000) {
-        s_fs_est = (float)(w - s_fs_i0) / ((float)(t_us - s_fs_t0) * 1e-6f);
+    if (c->fs_t0 == 0) {
+        c->fs_t0 = t_us;
+        c->fs_i0 = w;
+    } else if (t_us - c->fs_t0 > 2000000) {
+        c->fs_est = (float)(w - c->fs_i0) / ((float)(t_us - c->fs_t0) * 1e-6f);
     }
 
-    uint32_t hop = s_cfg.n_window / 2; /* leitura sem trava: so decide quando acordar */
-    if (s_task && w - s_notified_at >= hop) {
-        s_notified_at = w;
-        xTaskNotifyGive(s_task);
+    uint32_t hop = c->cfg.n_window / 2; /* leitura sem trava: so decide quando acordar */
+    if (s_task && w - c->notified_at >= hop) {
+        c->notified_at = w;
+        xTaskNotify(s_task, 1u << ch, eSetBits);
     }
+}
+
+/* Copia as ultimas n amostras continuas do anel. Retorna false se nao ha n amostras
+ * continuas ou se a aquisicao sobrescreveu a regiao durante a copia. */
+static bool copy_latest(channel_t *c, uint32_t n, int16_t *dst, uint32_t *first)
+{
+    uint32_t w = c->w;
+    if (w - c->valid_from < n) {
+        return false;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t k = (w - n + i) & (RING - 1);
+        dst[3 * i] = c->ring[3 * k];
+        dst[3 * i + 1] = c->ring[3 * k + 1];
+        dst[3 * i + 2] = c->ring[3 * k + 2];
+    }
+    if (c->w - w > RING - n) {
+        return false;
+    }
+    if (first) {
+        *first = w - n;
+    }
+    return true;
 }
 
 /* ================================================================ task de DSP (Core 1, prio baixa) */
 
+static void analyze_channel(int ch, void *mem, int *mem_n, int *mem_wt, int16_t *win)
+{
+    channel_t *c = &s_ch[ch];
+    if (c->odr <= 0) {
+        return;
+    }
+    vib_edge_config_t cfg;
+    static vib_edge_baseline_t base; /* 644 bytes: fora da pilha */
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    cfg = c->cfg;
+    bool new_base = c->base_gen_seen != c->base_gen;
+    base = c->base;
+    c->base_gen_seen = c->base_gen;
+    xSemaphoreGive(s_mtx);
+    if (!cfg.enabled) {
+        c->state = VIB_STATE_OK;
+        return;
+    }
+
+    /* a area de trabalho e compartilhada: recalcula janela/FFT se o outro canal
+     * a deixou com outra configuracao */
+    if (!c->core_ready) {
+        edge_core_init(&c->core, cfg.n_window, cfg.window_type, mem);
+        c->core_ready = true;
+        *mem_n = cfg.n_window;
+        *mem_wt = cfg.window_type;
+    } else if (cfg.n_window != *mem_n || cfg.window_type != *mem_wt || c->core.n != cfg.n_window ||
+               c->core.window_type != cfg.window_type) {
+        edge_core_bind(&c->core, cfg.n_window, cfg.window_type, mem);
+        *mem_n = cfg.n_window;
+        *mem_wt = cfg.window_type;
+    }
+    if (new_base) {
+        edge_core_reset_baseline(&c->core);
+    }
+    if (c->reset_req) {
+        c->reset_req = false;
+        edge_core_reset_alarm(&c->core);
+    }
+    if (!copy_latest(c, cfg.n_window, win, NULL)) {
+        return;
+    }
+
+    float fs = c->fs_est > 0 ? c->fs_est : c->odr;
+    bool base_match = base.n_bands && base.n_window == cfg.n_window && base.window_type == cfg.window_type;
+    vib_edge_metrics_t m;
+    edge_core_analyze(&c->core, win, c->gpl, fs, &cfg, base_match ? &base : NULL, &m);
+    if (base.n_bands && !base_match) {
+        m.flags |= VIB_MF_BASE_MISMATCH;
+    }
+    if (s_silenced) {
+        m.flags |= VIB_MF_SILENCED;
+    }
+    if (s_trip_out) {
+        m.flags |= VIB_MF_TRIP_OUT;
+    }
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    c->last = m;
+    xSemaphoreGive(s_mtx);
+    c->state = m.state;
+    c->last_us = esp_timer_get_time();
+    for (int i = 0; i < 2; i++) {
+        if (s_cb[i]) {
+            s_cb[i]((uint8_t)(ch + 1), &m);
+        }
+    }
+}
+
 static void edge_task(void *arg)
 {
-    edge_core_t core;
-    void *mem = NULL;
-    int16_t *win = NULL;
-    int cur_n = 0, cur_wt = -1;
-    uint32_t base_gen_seen = 0;
-    vib_edge_config_t cfg;
-    vib_edge_baseline_t *base = heap_caps_malloc(sizeof(vib_edge_baseline_t), MALLOC_CAP_8BIT);
-
+    void *mem = heap_caps_malloc(edge_core_mem_size(EDGE_MAX_N), MALLOC_CAP_8BIT);
+    int16_t *win = heap_caps_malloc((size_t)EDGE_MAX_N * 6, MALLOC_CAP_8BIT);
+    if (!mem || !win) {
+        ESP_LOGE(TAG, "sem memoria para a analise local");
+        vTaskDelete(NULL);
+    }
+    int mem_n = 0, mem_wt = -1;
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
-        if (s_odr <= 0) {
-            continue;
-        }
-        xSemaphoreTake(s_mtx, portMAX_DELAY);
-        cfg = s_cfg;
-        bool new_base = base_gen_seen != s_base_gen;
-        if (new_base) {
-            *base = s_base;
-            base_gen_seen = s_base_gen;
-        }
-        xSemaphoreGive(s_mtx);
-        if (!cfg.enabled) {
-            s_state = VIB_STATE_OK;
-            continue;
-        }
-
-        if (cfg.n_window != cur_n || cfg.window_type != cur_wt) { /* (re)aloca */
-            free(mem);
-            free(win);
-            mem = heap_caps_malloc(edge_core_mem_size(cfg.n_window), MALLOC_CAP_8BIT);
-            win = heap_caps_malloc((size_t)cfg.n_window * 6, MALLOC_CAP_8BIT);
-            if (!mem || !win || edge_core_init(&core, cfg.n_window, cfg.window_type, mem) != 0) {
-                ESP_LOGE(TAG, "sem memoria para N=%u", cfg.n_window);
-                free(mem);
-                free(win);
-                mem = win = NULL;
-                cur_n = 0;
-                vTaskDelay(pdMS_TO_TICKS(1000));
-                continue;
+        uint32_t bits = 0;
+        xTaskNotifyWait(0, UINT32_MAX, &bits, pdMS_TO_TICKS(1000));
+        for (int ch = 0; ch < EDGE_CHANNELS; ch++) {
+            if (bits & (1u << ch)) {
+                analyze_channel(ch, mem, &mem_n, &mem_wt, win);
             }
-            cur_n = cfg.n_window;
-            cur_wt = cfg.window_type;
         }
-        if (new_base) {
-            edge_core_reset_baseline(&core);
-        }
-        if (s_reset_req) {
-            s_reset_req = false;
-            edge_core_reset_alarm(&core);
-        }
-
-        uint32_t w = s_w;
-        if (w - s_valid_from < (uint32_t)cur_n) {
-            continue; /* ainda nao ha uma janela continua */
-        }
-        for (int i = 0; i < cur_n; i++) {
-            uint32_t k = (w - cur_n + i) & (RING - 1);
-            win[3 * i] = s_ring[3 * k];
-            win[3 * i + 1] = s_ring[3 * k + 1];
-            win[3 * i + 2] = s_ring[3 * k + 2];
-        }
-        float fs = s_fs_est > 0 ? s_fs_est : s_odr;
-        bool base_match = base->n_bands && base->n_window == cfg.n_window && base->window_type == cfg.window_type;
-        vib_edge_metrics_t m;
-        edge_core_analyze(&core, win, s_gpl, fs, &cfg, base_match ? base : NULL, &m);
-        if (base->n_bands && !base_match) {
-            m.flags |= VIB_MF_BASE_MISMATCH;
-        }
-        s_state = m.state;
-        s_latched = (m.flags & VIB_MF_LATCHED) != 0;
-        s_last_result_us = esp_timer_get_time();
-        if (s_silenced) {
-            m.flags |= VIB_MF_SILENCED;
-        }
-        if (s_trip_out) {
-            m.flags |= VIB_MF_TRIP_OUT;
-        }
-        xQueueSend(s_metrics_q, &m, 0); /* fila cheia (PC lento): descarta */
     }
 }
 
 /* ================================================================ API */
 
-esp_err_t edge_monitor_init(uint8_t node_id)
+esp_err_t edge_monitor_init(void)
 {
-    s_node = node_id;
     s_mtx = xSemaphoreCreateMutex();
-    s_metrics_q = xQueueCreate(4, sizeof(vib_edge_metrics_t));
-    s_ring = heap_caps_malloc(RING * 6, MALLOC_CAP_8BIT);
-    if (!s_mtx || !s_metrics_q || !s_ring) {
+    if (!s_mtx) {
         return ESP_ERR_NO_MEM;
+    }
+    for (int i = 0; i < EDGE_CHANNELS; i++) {
+        s_ch[i].ring = heap_caps_malloc(RING * 6, MALLOC_CAP_8BIT);
+        if (!s_ch[i].ring) {
+            return ESP_ERR_NO_MEM;
+        }
     }
     nvs_load();
     outputs_init();
@@ -388,16 +447,63 @@ esp_err_t edge_monitor_init(uint8_t node_id)
     return ok == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
-void edge_monitor_set_sensor(float odr_hz, float g_per_lsb)
+void edge_monitor_set_sensor(int ch, float odr_hz, float g_per_lsb)
 {
-    s_gpl = g_per_lsb;
-    s_odr = odr_hz;
-    s_last_result_us = esp_timer_get_time();
+    if (ch < 0 || ch >= EDGE_CHANNELS) {
+        return;
+    }
+    s_ch[ch].gpl = g_per_lsb;
+    s_ch[ch].odr = odr_hz;
+    s_ch[ch].last_us = esp_timer_get_time();
 }
 
-bool edge_monitor_get_metrics(vib_edge_metrics_t *out, TickType_t wait)
+void edge_monitor_on_result(edge_result_cb_t cb)
 {
-    return s_metrics_q && xQueueReceive(s_metrics_q, out, wait) == pdTRUE;
+    for (int i = 0; i < 2; i++) {
+        if (!s_cb[i]) {
+            s_cb[i] = cb;
+            return;
+        }
+    }
+}
+
+bool edge_monitor_last(uint8_t node, vib_edge_metrics_t *out)
+{
+    if (node < 1 || node > EDGE_CHANNELS) {
+        return false;
+    }
+    channel_t *c = &s_ch[node - 1];
+    bool stale;
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    *out = c->last;
+    channel_state(c, esp_timer_get_time(), &stale);
+    bool ok = c->odr > 0 && c->cfg.enabled && !stale && c->last.window_seq != 0;
+    xSemaphoreGive(s_mtx);
+    if (ok && s_trip_out) {
+        out->flags |= VIB_MF_TRIP_OUT;
+    }
+    return ok;
+}
+
+uint32_t edge_monitor_snapshot(uint8_t node, uint32_t n, int16_t *dst, uint32_t *first_index,
+                               uint64_t *t_us, float *odr_hz, uint8_t *full_scale_g)
+{
+    if (node < 1 || node > EDGE_CHANNELS || n == 0 || n > VIB_SNAPSHOT_MAX) {
+        return 0;
+    }
+    channel_t *c = &s_ch[node - 1];
+    if (c->odr <= 0) {
+        return 0;
+    }
+    for (int tries = 0; tries < 3; tries++) {
+        if (copy_latest(c, n, dst, first_index)) {
+            *t_us = c->last_t_us;
+            *odr_hz = c->fs_est > 0 ? c->fs_est : c->odr;
+            *full_scale_g = (uint8_t)(c->gpl * 32768.0f + 0.5f);
+            return n;
+        }
+    }
+    return 0;
 }
 
 static int baseline_ok(const vib_edge_baseline_t *b)
@@ -419,66 +525,73 @@ static int baseline_ok(const vib_edge_baseline_t *b)
     return 1;
 }
 
-bool edge_monitor_command(const vib_header_t *hdr, const uint8_t *payload,
-                          uint8_t *reply_type, uint8_t *reply, uint16_t *reply_len)
+/* Aplica um comando a um canal. Retorna o status do ACK. */
+static uint8_t command_channel(int ch, uint8_t type, const uint8_t *payload, uint16_t len)
 {
-    if (hdr->node_id != 0 && hdr->node_id != s_node) {
-        return false;
-    }
-    vib_ack_payload_t ack = {.cmd = hdr->type, .status = VIB_ACK_OK, .cmd_seq = hdr->seq};
-    uint16_t len = hdr->payload_len;
-
-    switch (hdr->type) {
+    channel_t *c = &s_ch[ch];
+    switch (type) {
     case VIB_CMD_SET_CONFIG: {
-        vib_edge_config_t c;
-        if (len != sizeof(c)) { ack.status = VIB_ACK_BAD_LENGTH; break; }
-        memcpy(&c, payload, sizeof(c));
-        if (edge_validate_config(&c) != 0) { ack.status = VIB_ACK_BAD_VALUE; break; }
+        vib_edge_config_t cfg;
+        if (len != sizeof(cfg)) return VIB_ACK_BAD_LENGTH;
+        memcpy(&cfg, payload, sizeof(cfg));
+        if (edge_validate_config(&cfg) != 0) return VIB_ACK_BAD_VALUE;
         xSemaphoreTake(s_mtx, portMAX_DELAY);
-        s_cfg = c;
+        c->cfg = cfg;
         xSemaphoreGive(s_mtx);
-        s_reset_req = true; /* limites novos: recomeca contagens */
-        if (nvs_save("cfg", &c, sizeof(c)) != ESP_OK) ack.status = VIB_ACK_STORAGE;
-        ESP_LOGI(TAG, "nova configuracao (saidas 0x%02X)", c.outputs);
-        break;
+        c->reset_req = true; /* limites novos: recomeca contagens */
+        ESP_LOGI(TAG, "mancal %d: nova configuracao (saidas 0x%02X)", ch + 1, cfg.outputs);
+        return nvs_save("cfg", ch, &cfg, sizeof(cfg)) == ESP_OK ? VIB_ACK_OK : VIB_ACK_STORAGE;
     }
     case VIB_CMD_SET_BASELINE: {
-        if (len != sizeof(vib_edge_baseline_t)) { ack.status = VIB_ACK_BAD_LENGTH; break; }
-        vib_edge_baseline_t *b = heap_caps_malloc(sizeof(*b), MALLOC_CAP_8BIT);
-        if (!b) { ack.status = VIB_ACK_UNAVAILABLE; break; }
-        memcpy(b, payload, sizeof(*b));
-        if (!baseline_ok(b)) {
-            ack.status = VIB_ACK_BAD_VALUE;
-        } else {
-            xSemaphoreTake(s_mtx, portMAX_DELAY);
-            s_base = *b;
-            s_base_gen++;
-            xSemaphoreGive(s_mtx);
-            if (nvs_save("base", b, sizeof(*b)) != ESP_OK) ack.status = VIB_ACK_STORAGE;
-        }
-        free(b);
-        break;
+        if (len != sizeof(vib_edge_baseline_t)) return VIB_ACK_BAD_LENGTH;
+        static vib_edge_baseline_t b; /* so a task de link chama: sem disputa */
+        memcpy(&b, payload, sizeof(b));
+        if (!baseline_ok(&b)) return VIB_ACK_BAD_VALUE;
+        xSemaphoreTake(s_mtx, portMAX_DELAY);
+        c->base = b;
+        c->base_gen++;
+        xSemaphoreGive(s_mtx);
+        return nvs_save("base", ch, &b, sizeof(b)) == ESP_OK ? VIB_ACK_OK : VIB_ACK_STORAGE;
     }
     case VIB_CMD_CLEAR_BASE:
         xSemaphoreTake(s_mtx, portMAX_DELAY);
-        s_base.n_bands = 0;
-        s_base_gen++;
+        c->base.n_bands = 0;
+        c->base_gen++;
         xSemaphoreGive(s_mtx);
-        if (nvs_save("base", NULL, 0) != ESP_OK) ack.status = VIB_ACK_STORAGE;
-        break;
+        return nvs_save("base", ch, NULL, 0) == ESP_OK ? VIB_ACK_OK : VIB_ACK_STORAGE;
     case VIB_CMD_RESET_ALARM:
-        s_reset_req = true;
+        c->reset_req = true;
         s_silenced = false;
-        break;
-    case VIB_CMD_GET_CONFIG:
+        return VIB_ACK_OK;
+    default:
+        return VIB_ACK_UNKNOWN;
+    }
+}
+
+bool edge_monitor_command(const vib_header_t *hdr, const uint8_t *payload,
+                          uint8_t *reply_type, uint8_t *reply_node, uint8_t *reply, uint16_t *reply_len)
+{
+    if (hdr->node_id > EDGE_CHANNELS) {
+        return false; /* mancal de outro ESP32 */
+    }
+    int first = hdr->node_id ? hdr->node_id - 1 : 0;           /* node 0 = os dois mancais */
+    int last = hdr->node_id ? hdr->node_id - 1 : EDGE_CHANNELS - 1;
+    vib_ack_payload_t ack = {.cmd = hdr->type, .status = VIB_ACK_OK, .cmd_seq = hdr->seq};
+    uint16_t len = hdr->payload_len;
+    *reply_node = hdr->node_id ? hdr->node_id : 1;
+
+    if (hdr->type == VIB_CMD_GET_CONFIG) {
+        channel_t *c = &s_ch[first];
         xSemaphoreTake(s_mtx, portMAX_DELAY);
-        memcpy(reply, &s_cfg, sizeof(s_cfg));
-        reply[sizeof(s_cfg)] = s_base.n_bands;
+        memcpy(reply, &c->cfg, sizeof(c->cfg));
+        reply[sizeof(c->cfg)] = c->base.n_bands;
         xSemaphoreGive(s_mtx);
         *reply_type = VIB_PKT_CONFIG;
-        *reply_len = sizeof(s_cfg) + 1;
+        *reply_len = sizeof(vib_edge_config_t) + 1;
+        *reply_node = (uint8_t)(first + 1);
         return true;
-    case VIB_CMD_TEST_OUTPUT: {
+    }
+    if (hdr->type == VIB_CMD_TEST_OUTPUT) {
         int64_t now = esp_timer_get_time();
         uint8_t what = len ? payload[0] : 0;
         if (what == 1 && CONFIG_VIB_PIN_BUZZER >= 0) {
@@ -488,10 +601,13 @@ bool edge_monitor_command(const vib_header_t *hdr, const uint8_t *payload,
         } else {
             ack.status = VIB_ACK_UNAVAILABLE;
         }
-        break;
-    }
-    default:
-        ack.status = VIB_ACK_UNKNOWN;
+    } else {
+        for (int ch = first; ch <= last; ch++) {
+            uint8_t st = command_channel(ch, hdr->type, payload, len);
+            if (st != VIB_ACK_OK) {
+                ack.status = st;
+            }
+        }
     }
     memcpy(reply, &ack, sizeof(ack));
     *reply_type = VIB_PKT_ACK;

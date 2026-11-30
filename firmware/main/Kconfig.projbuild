@@ -1,40 +1,36 @@
-menu "Vibration Node (Mancal)"
+menu "Vibration Node (2 mancais)"
 
-    menu "Pinagem SPI / INT1 do sensor"
+    menu "Pinos dos sensores (SPI compartilhado)"
         config VIB_PIN_SCLK
-            int "GPIO SCLK (SPC do sensor)"
+            int "GPIO SCLK (SCL/SPC dos dois sensores)"
             default 18
         config VIB_PIN_MOSI
-            int "GPIO MOSI (SDI/SDA do sensor)"
+            int "GPIO MOSI (SDA/SDI dos dois sensores)"
             default 23
         config VIB_PIN_MISO
-            int "GPIO MISO (SDO/SA0 do sensor)"
+            int "GPIO MISO (SDO/SA0 dos dois sensores)"
             default 19
-        config VIB_PIN_CS
-            int "GPIO CS do sensor"
+        config VIB_PIN_CS1
+            int "GPIO CS do sensor do MANCAL 1"
             default 5
         config VIB_PIN_INT1
-            int "GPIO ligada ao INT1 do sensor"
+            int "GPIO ligada ao INT1 do sensor do MANCAL 1"
             default 4
+        config VIB_PIN_CS2
+            int "GPIO CS do sensor do MANCAL 2"
+            default 32
+        config VIB_PIN_INT2
+            int "GPIO ligada ao INT1 do sensor do MANCAL 2"
+            default 33
         config VIB_SPI_CLOCK_HZ
-            int "Clock SPI maximo (Hz) — ICM-20948 fica limitado a 7 MHz"
-            range 1000000 10000000
-            default 8000000
-    endmenu
-
-    menu "Identificacao do no"
-        config VIB_NODE_ID_FORCED
-            int "ID do mancal forcado (0 = automatico pelo pino de selecao)"
-            range 0 2
-            default 0
+            int "Clock SPI (Hz)"
+            range 500000 10000000
+            default 2000000
             help
-                0: le o pino VIB_PIN_NODE_SEL (pull-up interno).
-                   Pino aberto  -> MANCAL_1
-                   Pino em GND  -> MANCAL_2
-                1 ou 2: ignora o pino e usa esse ID fixo.
-        config VIB_PIN_NODE_SEL
-            int "GPIO de selecao do mancal (jumper para GND = MANCAL_2)"
-            default 27
+                Com os sensores ligados por cabo, use 1 a 2 MHz (padrao 2 MHz).
+                2 MHz da folga de 4x para 2 sensores a 6,66 kHz. Com fios curtos
+                (< 20 cm) pode subir ate 8-10 MHz. Se o sensor "nao responder",
+                baixe para 1 MHz.
     endmenu
 
     menu "Sensor"
@@ -77,18 +73,10 @@ menu "Vibration Node (Mancal)"
             default 8 if VIB_FS_8G
             default 16 if VIB_FS_16G
 
-        choice VIB_WTM
-            prompt "Amostras por pacote / watermark da FIFO (XYZ)"
-            default VIB_WTM_512
-            config VIB_WTM_512
-                bool "512 amostras (~77 ms a 6,66 kHz)"
-            config VIB_WTM_1024
-                bool "1024 amostras (~154 ms) — so LSM6DS3 original usa como watermark"
-        endchoice
         config VIB_WTM_SAMPLES
-            int
-            default 512 if VIB_WTM_512
-            default 1024 if VIB_WTM_1024
+            int "Amostras por pacote / watermark da FIFO (XYZ)"
+            range 128 1024
+            default 512
     endmenu
 
     menu "Alarme local (FFT no ESP32)"
@@ -121,8 +109,7 @@ menu "Vibration Node (Mancal)"
                 Sim: a saida fica em 0 V com o motor liberado e vai a 3,3 V para parar.
                 Nao (fail-safe): a saida fica em 3,3 V com o motor liberado e vai a
                 0 V para parar. Assim, ESP32 desligado ou cabo solto tambem param
-                o motor (rele energizado = motor liberado). E a opcao recomendada
-                depois que os limites estiverem validados.
+                o motor (rele energizado = motor liberado).
         config VIB_PIN_ACK_BUTTON
             int "GPIO do botao de reconhecimento (-1 = sem botao)"
             default 0
@@ -131,14 +118,73 @@ menu "Vibration Node (Mancal)"
                 rearma a parada travada (se a vibracao ja voltou ao normal).
     endmenu
 
+    menu "Rede CAN (TWAI)"
+        config VIB_CAN_ENABLE
+            bool "Usar a rede CAN"
+            default y
+        config VIB_PIN_CAN_TX
+            int "GPIO TX -> pino D/TXD do transceiver (SN65HVD230)"
+            depends on VIB_CAN_ENABLE
+            default 21
+        config VIB_PIN_CAN_RX
+            int "GPIO RX <- pino R/RXD do transceiver"
+            depends on VIB_CAN_ENABLE
+            default 22
+        config VIB_CAN_BITRATE
+            int "Taxa da rede (bit/s) — igual em TODOS os nos"
+            depends on VIB_CAN_ENABLE
+            default 500000
+            help
+                500 kbit/s e o padrao do esp32_stepper. Todos os nos e a ponte
+                USB-CAN precisam usar a mesma taxa.
+        config VIB_CAN_BASE_ID
+            hex "ID base (11 bits) dos frames da vibracao"
+            depends on VIB_CAN_ENABLE
+            range 0x000 0x7F0
+            default 0x300
+            help
+                Usa base+0x0 e base+0x1 (STATUS dos mancais 1 e 2), base+0xE e
+                base+0xF (stream de dados/comandos). Nao pode coincidir com IDs de
+                outros nos (motor de passo/BLDC).
+        config VIB_CAN_STATUS_PERIOD_MS
+            int "Periodo dos frames de STATUS (ms)"
+            depends on VIB_CAN_ENABLE
+            default 100
+        config VIB_CAN_METRICS_DIV
+            int "Envia 1 de cada N resultados da analise pelo stream CAN"
+            depends on VIB_CAN_ENABLE
+            range 1 20
+            default 2
+            help
+                A analise gera ~6,5 resultados/s por mancal (108 bytes cada).
+                Com N = 2: ~3 resultados/s por mancal, ~3 % da rede a 500 kbit/s.
+        config VIB_CAN_SNAPSHOT_FPS
+            int "Frames/s ao enviar um snapshot de amostras brutas"
+            depends on VIB_CAN_ENABLE
+            range 100 3000
+            default 800
+            help
+                Um snapshot de 2048 amostras tem ~1540 frames. A 800 frames/s leva
+                ~2 s e ocupa ~22 % da rede a 500 kbit/s enquanto dura.
+    endmenu
+
     menu "Link USB-Serial"
+        config VIB_USB_RAW
+            bool "Enviar as amostras brutas continuas pela USB"
+            default y
+            help
+                Necessario para gravar baseline e ver o sinal completo no PC.
+                Desligado, a USB continua enviando STATUS/METRICS e aceitando
+                comandos, e economiza ~50 KB de RAM.
         config VIB_UART_BAUD
             int "Baud rate da UART0 (USB)"
-            default 921600
+            default 2000000
             help
-                Taxa de dados util: ~40 kB/s (6660 amostras/s x 6 bytes).
-                921600 bps (~92 kB/s) e suficiente e funciona com CP2102/CH340.
-                2000000 bps da mais folga (verifique se a ponte USB da placa suporta).
+                Taxa de dados com 2 sensores LSM6DS3: ~80 kB/s, que precisa de
+                2000000 bps (~200 kB/s). As pontes USB das placas comuns
+                (CP2102N, CH340C, CH9102) suportam. Se a sua placa tiver um
+                CP2102 antigo (limite ~1 Mbps), use 921600 com VIB_USB_RAW so
+                com sensores mais lentos (BMI160/ICM-20948), ou desligue VIB_USB_RAW.
         config VIB_STATUS_PERIOD_MS
             int "Periodo do pacote de status/heartbeat (ms)"
             default 1000

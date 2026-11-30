@@ -2,7 +2,10 @@
 
 Exemplos:
     python -m vibmon --list-ports
-    python -m vibmon --simulate                     # sem hardware
+    python -m vibmon --simulate                     # sem hardware (1 ESP32 com 2 mancais)
+    python -m vibmon --simulate --sim-link can      # ... falando por uma rede CAN virtual
+    python -m vibmon --can slcan:COM5               # pela rede CAN (ponte USB-CAN)
+    python -m vibmon --can socketcan:can0
     python -m vibmon --simulate --sim-sensors bmi160,icm20948 --sim-fault-after 40
     python -m vibmon COM3 COM4 --baseline baselines/1200rpm.json
     python -m vibmon COM3 COM4                      # Windows
@@ -26,12 +29,20 @@ from .recorder import Recorder
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="vibmon", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("ports", nargs="*", help="portas seriais (a ordem nao importa: o ID vem do ESP32)")
-    ap.add_argument("--baud", type=int, default=921600, help="deve ser igual ao do firmware (menuconfig)")
+    ap.add_argument("ports", nargs="*", help="porta serial do ESP32 (cada ESP32 traz os 2 mancais)")
+    ap.add_argument("--baud", type=int, default=2000000, help="deve ser igual ao do firmware (menuconfig)")
+    ap.add_argument("--can", metavar="INTERFACE:CANAL",
+                    help="usa a rede CAN via python-can, ex.: slcan:COM5, gs_usb:0, socketcan:can0")
+    ap.add_argument("--can-bitrate", type=int, default=500000)
+    ap.add_argument("--can-base", type=lambda v: int(v, 0), default=0x300, help="ID base do ESP32 (menuconfig)")
+    ap.add_argument("--snapshot-period", type=float, default=2.0,
+                    help="CAN: segundos entre pedidos de snapshot (alterna os mancais); 0 = nunca")
     ap.add_argument("--simulate", action="store_true", help="usa dois mancais simulados")
     ap.add_argument("--sim-rpm", type=float, default=1770.0)
     ap.add_argument("--sim-sensors", default="lsm6ds3,lsm6ds3",
                     help="sensores simulados dos mancais 1 e 2: lsm6ds3, bmi160 ou icm20948")
+    ap.add_argument("--sim-link", choices=("usb", "can"), default="usb",
+                    help="simula o ESP32 pela USB ou por uma rede CAN virtual")
     ap.add_argument("--sim-fault-after", type=float, default=0.0, metavar="S",
                     help="simula um defeito novo no mancal 1 apos S segundos (testa a baseline)")
     ap.add_argument("--baseline", help="arquivo de baseline (baselines/*.json) para comparar")
@@ -54,9 +65,11 @@ def main(argv=None) -> int:
 
     hub = AcquisitionHub()
     if a.simulate:
-        sens = (a.sim_sensors.split(",") + ["lsm6ds3"])[:2]
-        hub.add_simulated(1, rpm=a.sim_rpm, sensor=sens[0].strip(), fault_after_s=a.sim_fault_after)
-        hub.add_simulated(2, rpm=a.sim_rpm, sensor=sens[1].strip() or sens[0].strip())
+        sens = [x.strip() for x in (a.sim_sensors.split(",") + ["lsm6ds3"])[:2]]
+        hub.add_simulated_esp32(link=a.sim_link, sensors=(sens[0], sens[1] or sens[0]), rpm=a.sim_rpm,
+                                fault_after_s=a.sim_fault_after, snapshot_period=a.snapshot_period)
+    elif a.can:
+        hub.add_can(a.can, a.can_bitrate, a.can_base, a.snapshot_period)
     else:
         ports = a.ports or guess_esp32_ports()
         if not ports:

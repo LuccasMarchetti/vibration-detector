@@ -116,3 +116,41 @@ size_t vib_build_packet(uint8_t *out, const vib_header_t *tmpl, const void *payl
     out[sizeof(h) + len + 1] = (uint8_t)(crc >> 8);
     return sizeof(h) + len + 2;
 }
+
+/* ------------------------------------------------------------------ frame CAN de STATUS */
+
+static uint16_t sat_u16(float v)
+{
+    return v <= 0.0f ? 0 : v >= 65535.0f ? 65535 : (uint16_t)(v + 0.5f);
+}
+
+void vib_can_status_pack(const vib_edge_metrics_t *m, uint8_t out[8])
+{
+    memset(out, 0, 8);
+    if (!m) {
+        out[0] = VIB_STATE_FAULT;
+        return;
+    }
+    int ax = 0; /* eixo com o maior pico no espectro */
+    for (int a = 1; a < 3; a++) {
+        if (m->dom_amp[a] > m->dom_amp[ax]) ax = a;
+    }
+    float kurt = m->kurtosis[0];
+    for (int a = 1; a < 3; a++) {
+        if (m->kurtosis[a] > kurt) kurt = m->kurtosis[a];
+    }
+    uint16_t rms = sat_u16(m->overall_rms * 10000.0f); /* g -> 0,1 mg */
+    uint16_t f = sat_u16(m->dom_hz[ax] * 10.0f);
+    float d = m->base_delta_db;
+    int8_t db = (int8_t)(d > 127.0f ? 127 : d < -128.0f ? -128 : (int)(d + (d >= 0 ? 0.5f : -0.5f)));
+    uint16_t k = sat_u16(kurt * 10.0f);
+
+    out[0] = m->state;
+    out[1] = m->flags;
+    out[2] = (uint8_t)(rms & 0xFF);
+    out[3] = (uint8_t)(rms >> 8);
+    out[4] = (uint8_t)(f & 0xFF);
+    out[5] = (uint8_t)(f >> 8);
+    out[6] = (uint8_t)db;
+    out[7] = (uint8_t)(k > 255 ? 255 : k);
+}

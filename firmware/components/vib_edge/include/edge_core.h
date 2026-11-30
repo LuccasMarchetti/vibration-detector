@@ -57,6 +57,12 @@ size_t edge_core_mem_size(int n);
  * alinhada a 4. Retorna 0 se ok. */
 int edge_core_init(edge_core_t *c, int n, int window_type, void *mem);
 
+/* Aponta o nucleo para uma area de trabalho (que pode ser COMPARTILHADA entre
+ * varios nucleos, um por mancal) e recalcula a janela/fatores da FFT nela,
+ * SEM apagar o estado de alarme. Chame antes de cada analise se a area de
+ * trabalho foi usada por outro nucleo com outra janela. */
+int edge_core_bind(edge_core_t *c, int n, int window_type, void *mem);
+
 /* Analisa uma janela. xyz: n amostras intercaladas X,Y,Z (contagens int16);
  * g_per_lsb: full_scale_g / 32768; fs: taxa (Hz). bl pode ser NULL. */
 void edge_core_analyze(edge_core_t *c, const int16_t *xyz, float g_per_lsb, float fs,

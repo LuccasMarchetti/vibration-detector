@@ -2,18 +2,21 @@
 
 Monitoramento de vibração em tempo real dos **dois mancais do motor do túnel de vento**.
 
-- 2 nós idênticos **ESP32 + acelerômetro** (um por mancal), ligados por **USB** ao mesmo PC.
+- **Um ESP32** ligado por cabo a **dois acelerômetros**, um preso em cada mancal.
+- Comunicação com o PC pela **USB** (dados brutos contínuos) e/ou pela **rede CAN** (resultados,
+  alarmes e snapshots), na mesma rede do driver do motor de passo/BLDC.
 - Sensores suportados com **detecção automática**: **LSM6DS3** (recomendado), **BMI160** e **ICM-20948**.
-- Software no PC: leitura das duas portas em paralelo, remoção de DC, **FFT**, **RMS / pico a pico / curtose**,
+- Software no PC: leitura pela USB ou pela CAN, remoção de DC, **FFT**, **RMS / pico a pico / curtose**,
   gráficos em tempo real, **espectrograma**, gravação com anotação de rotação, **baseline espectral** do motor
   saudável com comparação ao vivo e **ganchos para alarmes**.
 - **Alarme no próprio ESP32:** o ESP32 também faz a FFT e as regras de alarme, e aciona **buzzer** e uma
   **saída de parada do motor** sem depender do PC.
 
 ```
- Mancal 1: sensor ─SPI + INT1─► ESP32 ─USB 921600─┐
-                                                 ├─► PC: python -m vibmon (gráficos, FFT, baseline, gravação)
- Mancal 2: sensor ─SPI + INT1─► ESP32 ─USB 921600─┘
+ Mancal 1: sensor ─cabo 8 vias (SPI + INT)─┐                ┌─ USB (2 Mbaud): dados brutos contínuos ──┐
+                                           ├─► ESP32 ───────┤                                          ├─► PC: python -m vibmon
+ Mancal 2: sensor ─cabo 8 vias (SPI + INT)─┘   FFT/alarmes  └─ CAN 500 kbit/s: resultados, alarmes, ───┘
+                                               buzzer/parada     snapshots  (+ driver do motor na mesma rede)
 ```
 
 ### Sensores suportados
@@ -31,9 +34,11 @@ pontilhada onde termina a banda útil de cada sensor. Acima dessa linha, as ampl
 
 | Pasta | Conteúdo |
 |-------|----------|
-| [`docs/PINAGEM.md`](docs/PINAGEM.md) | **Diagrama de pinagem** ESP32 ↔ sensor (nomes dos pinos de cada módulo) + dicas de montagem |
-| [`docs/PROTOCOLO.md`](docs/PROTOCOLO.md) | Formato dos pacotes USB (cabeçalho, timestamp, CRC) |
-| `firmware/` | Projeto **ESP-IDF v6** (C) — o mesmo binário serve para os dois mancais |
+| [`docs/PINAGEM.md`](docs/PINAGEM.md) | **Hardware:** pinagem, cabo de 8 vias, **conectores**, dimensões do módulo, transceiver CAN |
+| [`docs/CAN.md`](docs/CAN.md) | **Rede CAN:** transceiver, terminação, IDs, ocupação da rede, ponte USB-CAN, integração com o motor |
+| [`docs/vibration.dbc`](docs/vibration.dbc) | frames CAN para ferramentas (SavvyCAN, cantools, Vector) |
+| [`docs/PROTOCOLO.md`](docs/PROTOCOLO.md) | Formato dos pacotes (cabeçalho, timestamp, CRC), iguais na USB e na CAN |
+| `firmware/` | Projeto **ESP-IDF v6** (C) |
 | `pc/` | Aplicação Python (`vibmon`) + testes |
 | `graphify-out/`, `CLAUDE.md` | Grafo de conhecimento do código para assistentes de IA (ver seção *graphify*) |
 
@@ -43,11 +48,14 @@ pontilhada onde termina a banda útil de cada sensor. Acima dessa linha, as ampl
 
 ### 0. O que você precisa
 
-- 2× ESP32 DevKitC (WROOM-32), 2× módulo de acelerômetro (LSM6DS3, ICM-20948 ou BMI160), jumpers,
-  2 cabos USB **de dados**. Para comparar os mancais entre si, use o **mesmo modelo** nos dois.
+- 1× ESP32 DevKitC (WROOM-32), 2× módulo de acelerômetro (LSM6DS3, ICM-20948 ou BMI160; use o **mesmo
+  modelo** nos dois), 2 cabos de 8 vias com conector (JST-XH ou RJ45, ver [`docs/PINAGEM.md`](docs/PINAGEM.md)),
+  1 cabo USB **de dados**.
+- Para a rede CAN: 1× módulo transceiver **SN65HVD230** (3,3 V) e uma ponte USB-CAN no PC
+  (ver [`docs/CAN.md`](docs/CAN.md)).
 - PC com Windows, Linux ou macOS e Python 3.10 ou mais novo.
-- Monte a fiação conforme [`docs/PINAGEM.md`](docs/PINAGEM.md). No ESP32 do **Mancal 2**, ligue o
-  **GPIO27 ao GND** com um jumper. No Mancal 1, deixe o GPIO27 livre.
+- Monte a fiação conforme [`docs/PINAGEM.md`](docs/PINAGEM.md). O sensor ligado no **CS1 (GPIO5)** é o
+  **Mancal 1** e o do **CS2 (GPIO32)** é o **Mancal 2**.
 
 ### 1. Instalar o ESP-IDF v6 (uma vez só)
 
@@ -87,22 +95,22 @@ idf.py set-target esp32
 idf.py build
 ```
 
-Conecte **um** ESP32 por vez e grave (troque a porta: `COM3` no Windows, `/dev/ttyUSB0` no Linux,
+Conecte o ESP32 e grave (troque a porta: `COM3` no Windows, `/dev/ttyUSB0` no Linux,
 `/dev/cu.usbserial-XXXX` no macOS):
 
 ```bash
 idf.py -p COM3 flash
 ```
 
-Repita com o segundo ESP32 — é o **mesmo** firmware; o jumper no GPIO27 é que define qual é o Mancal 2.
-O sensor também não precisa ser escolhido: o firmware detecta qual está ligado.
+Os sensores não precisam ser escolhidos: o firmware detecta qual está em cada cabo. Se um dos dois não
+responder, o outro continua funcionando, e o buzzer avisa.
 
 > Se a gravação não começar, segure o botão **BOOT** da placa enquanto aparece `Connecting....`.
 >
 > `idf.py monitor` vai mostrar “lixo”: a USB transmite dados **binários**. Para ver os dados, use o `vibmon` (passo 4).
 
-Configurações opcionais (pinos, modelo do sensor fixo em vez de automático, fundo de escala ±4/8/16 g,
-amostras por pacote 512/1024, baud rate):
+Configurações opcionais (pinos, clock SPI, modelo do sensor fixo em vez de automático, fundo de escala
+±4/8/16 g, rede CAN: pinos, taxa e ID base; USB: baud rate e dados brutos):
 
 ```bash
 idf.py menuconfig
@@ -142,18 +150,33 @@ hardware:
 python -m vibmon --simulate --sim-sensors bmi160,icm20948 --sim-fault-after 40
 ```
 
-Com os ESP32 conectados, liste as portas e abra as duas (a ordem não importa: cada ESP32 informa
-se é o Mancal 1 ou 2):
+Simulação pela rede CAN (uma rede virtual dentro do PC, com os mesmos IDs e frames do firmware):
+
+```bash
+python -m vibmon --simulate --sim-link can
+```
+
+**Pela USB:** liste as portas e abra a do ESP32. Os dois mancais chegam pela mesma porta.
 
 ```bash
 python -m vibmon --list-ports
 ```
 
 ```bash
-python -m vibmon COM3 COM4
+python -m vibmon COM3
 ```
 
-Sem argumentos, o `vibmon` tenta encontrar as portas sozinho (`python -m vibmon`).
+Sem argumentos, o `vibmon` tenta encontrar a porta sozinho (`python -m vibmon`).
+
+**Pela CAN** (ponte USB-CAN; outras pontes em [`docs/CAN.md`](docs/CAN.md)):
+
+```bash
+python -m vibmon --can slcan:COM5
+```
+
+Pela CAN chegam continuamente os resultados calculados pelo ESP32, e o sinal no tempo e a FFT do PC vêm
+de *snapshots* de 2048 amostras, pedidos a cada ~2 s, alternando os mancais. Os dados brutos contínuos
+de ~80 kB/s não cabem na rede CAN; para gravar baseline, use a USB.
 
 **Na janela:**
 
@@ -173,7 +196,7 @@ Sem argumentos, o `vibmon` tenta encontrar as portas sozinho (`python -m vibmon`
 Sem interface gráfica (ex.: PC do laboratório via SSH), imprimindo as métricas a cada segundo e gravando por 60 s:
 
 ```bash
-python -m vibmon COM3 COM4 --headless --record ensaio_1200rpm --duration 60
+python -m vibmon COM3 --headless --record ensaio_1200rpm --duration 60
 ```
 
 ### 5. Baseline: comparar com o motor saudável
@@ -196,7 +219,7 @@ python -m vibmon.baseline recordings/20261123_143000_ensaio --label 1200rpm --rp
 Para usar uma baseline ao abrir o programa:
 
 ```bash
-python -m vibmon COM3 COM4 --baseline baselines/1200rpm.json
+python -m vibmon COM3 --baseline baselines/1200rpm.json
 ```
 
 Regras importantes:
@@ -230,9 +253,9 @@ desligada) e envie pela barra **Alarme no ESP32** da GUI:
 
 | Botão | O que faz |
 |-------|-----------|
-| `Enviar config…` | envia e grava o JSON nos dois ESP32 (pede confirmação se habilitar a parada do motor) |
+| `Enviar config…` | envia e grava o JSON para os dois mancais (pede confirmação se habilitar a parada do motor) |
 | `Enviar baseline` | envia a baseline carregada, na variante da janela que cada ESP32 usa |
-| `Ler config` | mostra a configuração gravada em cada ESP32 |
+| `Ler config` | mostra a configuração gravada para cada mancal |
 | `Rearmar` | o mesmo que o botão BOOT |
 | `Testar buzzer` / `Testar parada…` | aciona a saída por 1–2 s para conferir a fiação |
 
@@ -280,8 +303,10 @@ Colunas: `sample_index, t_s, x_g, y_g, z_g`. Saltos em `sample_index` indicam am
 | alerta “Desvio da baseline” logo após carregar | baseline de outra rotação, outro sensor ou outra fixação |
 | “ESP32: sem análise local” | análise desligada na config (`enabled`) ou firmware antigo; regrave o firmware |
 | buzzer bipando sem motivo aparente | sensor não detectado ou parado: veja o painel do mancal |
-| “portas X e Y dizem ser MANCAL_n” | jumper do GPIO27 igual nas duas placas |
-| contador `CRC` subindo | cabo USB ruim/longo ou ruído; tente 921600 se estiver em 2 Mbps |
+| só um mancal aparece / “sensor não respondeu” | cabo ou conector do sensor; troque os cabos entre os conectores para ver se o problema segue o cabo; baixe o clock SPI para 1 MHz |
+| “MANCAL_n aparece em X e em Y” | o mesmo ESP32 aberto pela USB e pela CAN, ou dois ESP32 na mesma rede com o mesmo ID base |
+| nada chega pela CAN | taxa diferente entre ESP32 e ponte, CANH/CANL trocados, falta de terminação (medir ~60 Ω entre CANH e CANL com tudo desligado), ID base diferente (`--can-base`) |
+| contador `CRC` subindo (USB) | cabo USB ruim/longo; ponte USB que não suporta 2 Mbaud: use 921600 nos dois lados e só sensores mais lentos, ou só a CAN |
 | `perdidas` / `overrun` / `drops` > 0 | PC sobrecarregado ou USB lenta; feche outros programas |
 | Linux: “Permission denied” na porta | `sudo usermod -aG dialout $USER` e faça logout/login |
 
@@ -298,7 +323,7 @@ edge_monitor_init(): lê config/baseline da NVS; saída de parada em "motor libe
 FIFO do sensor (contínua)
    │ LSM6DS3 / BMI160: INT1 sobe no watermark     ICM-20948: timer de 5 ms (sem watermark)
    ▼                                              ▼
-acquisition_task  [Core 1, prioridade máx-2]
+acquisition_task  [Core 1, prioridade máx-2]  — atende os 2 sensores (SPI compartilhado, CS1/CS2, INT1/INT2)
    driver.fifo_read(): SPI burst read (DMA) de toda a FIFO, já em int16 little-endian
    acumula no bloco do pool até ≥ 512 amostras ──────► cópia para o anel da análise local
    │ fila de ponteiros (zero-cópia)                         │
@@ -307,16 +332,20 @@ acquisition_task  [Core 1, prioridade máx-2]
    │                                       (FFT real, métricas, baseline, regras)
    │                                       → METRICS ao PC; estado → buzzer / parada
    ▼
-                           usb_task  [Core 0]
-                             cabeçalho + ID do mancal + timestamp µs + CRC16 → UART0/USB
-                             pacote STATUS a cada 1 s (heartbeat + diagnóstico)
-                             recebe comandos do PC (config/baseline do alarme local) → ACK
+                           usb_task  [Core 0]                       can_task  [Core 0]
+                             DATA contínuo + STATUS + METRICS         STATUS 8 bytes por mancal (10 Hz)
+                             → UART0/USB (2 Mbaud)                    METRICS / respostas (stream 0x30C)
+                             comandos ← PC                            snapshots (bulk 0x30F), comandos ← 0x30D
 ```
+
+O mapa das partes do firmware está no começo de `firmware/main/app.h`.
 
 - **Nunca deixa a FIFO do sensor transbordar:** se o PC/USB atrasar e o pool de blocos encher, a FIFO é
   drenada mesmo assim e o pacote seguinte sai com a flag `BLOCK_DROP`; o índice `first_sample`
   continua contando, então o PC sabe exatamente quantas amostras faltaram.
-- Banda necessária ≈ 40 kB/s por mancal no pior caso (LSM6DS3); a 921 600 bps a UART tem ~2× de folga.
+- Banda necessária ≈ 80 kB/s para os dois mancais no pior caso (LSM6DS3): por isso a USB usa 2 Mbaud
+  (~200 kB/s) e a CAN (~30 kB/s no máximo a 500 kbit/s) leva só resultados e snapshots.
+- Memória medida no emulador, com tudo alocado: sobram ~70 KB de RAM livre.
 - Os registradores de cada driver foram conferidos nos documentos oficiais: AN4650 (ST), datasheet
   BMI160 rev 0.9 + driver oficial da Bosch, datasheet ICM-20948 DS-000189 v1.6. Os drivers do BMI160 e
   do ICM-20948 ainda **não foram testados em hardware**.
@@ -327,8 +356,9 @@ acquisition_task  [Core 1, prioridade máx-2]
 | Módulo | Papel |
 |--------|-------|
 | `protocol.py` | parser incremental com ressincronização e verificação de CRC |
-| `sources.py` | 1 thread por porta serial (pyserial libera o GIL) + simulador que gera o mesmo fluxo de bytes |
-| `hub.py` / `node.py` | identifica a porta de cada mancal; buffer circular de 60 s; sensor, perdas, `seq`, taxa real estimada |
+| `sources.py` | thread da porta serial (pyserial libera o GIL) + simulador de um ESP32 com os 2 mancais (USB ou CAN virtual) |
+| `canbus.py` | rede CAN via python-can: IDs, frame de STATUS, stream/bulk, pedidos de snapshot |
+| `hub.py` / `node.py` | descobre em que fonte está cada mancal; buffer circular de 60 s; sensor, perdas, `seq`, taxa real estimada |
 | `sensors.py` | tabela dos sensores suportados (nome, taxa, banda e fonte) |
 | `baseline.py` | baseline espectral (Welch + bandas de 1/3 de oitava), comparação suavizada, CLI |
 | `dsp.py` / `analysis.py` | remoção de DC, janela Hann/Hamming, FFT com amplitude corrigida, RMS por banda, RMS, pico a pico, curtose, fator de crista |
@@ -388,6 +418,8 @@ Os testes cobrem:
 - FFT e métricas com sinais conhecidos, detecção de perdas, alarmes, gravação → exportação, baseline e sensores;
 - o **código C do firmware** (`edge_core.c`, `vib_protocol.c`), que é compilado no PC e comparado com o NumPy
   (erro relativo < 10⁻⁴) — precisa de um compilador C (`gcc`/`clang`); sem ele esses testes são pulados.
+- a rede CAN numa rede virtual do python-can: frames de STATUS (C = Python = DBC), resultados, configuração
+  por mancal, snapshots e parada, com um ESP32 simulado com os dois mancais.
 
 Há ainda um teste opcional que conversa com o **firmware real rodando no emulador QEMU do ESP32**:
 configuração, validação, baseline, gravação na NVS. As instruções estão em `pc/tests/test_firmware_qemu.py`.

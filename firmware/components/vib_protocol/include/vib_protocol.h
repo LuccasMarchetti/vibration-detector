@@ -57,6 +57,9 @@ extern "C" {
 #define VIB_CMD_RESET_ALARM  0x84 /* sem payload: rearma a parada travada e silencia */
 #define VIB_CMD_GET_CONFIG   0x85 /* sem payload: responde com VIB_PKT_CONFIG */
 #define VIB_CMD_TEST_OUTPUT  0x86 /* payload: uint8 1 = buzzer 1 s, 2 = saida de parada 2 s */
+#define VIB_CMD_SNAPSHOT     0x87 /* payload: uint16 n amostras (<= VIB_SNAPSHOT_MAX): responde
+                                     com um pacote DATA com as ultimas n amostras do mancal */
+#define VIB_SNAPSHOT_MAX     2048
 
 #define VIB_ACK_OK          0
 #define VIB_ACK_BAD_LENGTH  1
@@ -70,7 +73,7 @@ extern "C" {
 
 #define VIB_HEADER_SIZE 26
 #define VIB_CRC_SIZE 2
-#define VIB_MAX_PAYLOAD 8192
+#define VIB_MAX_PAYLOAD 12288 /* = snapshot de 2048 amostras XYZ */
 
 typedef struct __attribute__((packed)) {
     uint8_t  sync[2];
@@ -166,6 +169,7 @@ _Static_assert(sizeof(vib_edge_baseline_t) == 4 + 5 * 4 * VIB_EDGE_MAX_BASE_BAND
 #define VIB_STATE_OK   0
 #define VIB_STATE_WARN 1
 #define VIB_STATE_TRIP 2
+#define VIB_STATE_FAULT 3 /* so no frame CAN de status: sensor ausente ou sem dados */
 
 /* bits de vib_edge_metrics_t.flags */
 #define VIB_MF_LATCHED    0x01 /* parada travada aguardando rearme */
@@ -199,6 +203,38 @@ typedef struct __attribute__((packed)) {
     uint16_t cmd_seq;
 } vib_ack_payload_t;
 
+/* ------------------------------------------------------------------ rede CAN
+ *
+ * CAN 2.0A (IDs de 11 bits). Todos os IDs = VIB_CAN_BASE_ID (menuconfig) + offset.
+ * Quanto MENOR o ID, MAIOR a prioridade no barramento.
+ *
+ *   base + 0x0  STATUS do mancal 1   (8 bytes, 10 Hz e imediatamente ao mudar de estado)
+ *   base + 0x1  STATUS do mancal 2
+ *   base + 0xC  STREAM ESP32 -> PC   (bytes do protocolo acima, 8 por frame: METRICS,
+ *                                     STATUS, ACK e CONFIG)
+ *   base + 0xD  STREAM PC -> ESP32   (bytes de comandos 0x8x, 8 por frame)
+ *   base + 0xF  BULK   ESP32 -> PC   (pacotes DATA de snapshots; ID mais alto = menor
+ *                                     prioridade, para nao atrasar o resto da rede)
+ *
+ * Cada STREAM/BULK e um "cano de bytes": o PC junta os frames na ordem e usa o mesmo
+ * parser da USB (sync + CRC). Assim todo o software do PC funciona igual pela USB ou
+ * pela CAN. Os dois canos sao independentes (um snapshot longo no BULK nao atrasa
+ * os resultados no STREAM).
+ *
+ * Frame STATUS (pensado para ser lido facilmente por outros nos, ex.: driver do motor):
+ *   byte 0     estado: 0 OK, 1 ALERTA, 2 PARADA, 3 FALHA (sensor ausente/sem dados)
+ *   byte 1     flags VIB_MF_* (bit 3 = saida de parada ativa)
+ *   bytes 2-3  RMS global, uint16, 0,1 mg por bit (satura em 6,5535 g)
+ *   bytes 4-5  frequencia dominante (eixo de maior pico), uint16, 0,1 Hz por bit
+ *   byte 6     maior desvio da baseline, int8, dB (0 sem baseline)
+ *   byte 7     maior curtose entre os eixos, uint8, 0,1 por bit (satura em 25,5)
+ * Descricao equivalente para ferramentas de CAN: docs/vibration.dbc
+ */
+#define VIB_CAN_STATUS_OFS     0x0  /* + (mancal - 1) */
+#define VIB_CAN_STREAM_TX_OFS  0xC  /* ESP32 -> PC */
+#define VIB_CAN_STREAM_RX_OFS  0xD  /* PC -> ESP32 */
+#define VIB_CAN_BULK_TX_OFS    0xF  /* ESP32 -> PC (snapshots) */
+
 /* ------------------------------------------------------------------ funcoes */
 
 uint16_t vib_crc16(uint16_t crc, const uint8_t *data, size_t len);
@@ -219,6 +255,9 @@ void vib_rx_feed(vib_rx_parser_t *p, const uint8_t *data, size_t len, vib_rx_cb_
 
 /* Monta um pacote completo em out (tamanho >= 28 + len). Retorna o tamanho total. */
 size_t vib_build_packet(uint8_t *out, const vib_header_t *hdr_template, const void *payload, uint16_t len);
+
+/* Monta os 8 bytes do frame CAN de STATUS. m = NULL -> estado FALHA. */
+void vib_can_status_pack(const vib_edge_metrics_t *m, uint8_t out[8]);
 
 #ifdef __cplusplus
 }

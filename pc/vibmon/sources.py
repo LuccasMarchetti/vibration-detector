@@ -209,6 +209,9 @@ class _VirtualEdge:
         self._make()
         self._buf = np.zeros((0, 3), dtype="<i2")
         self._since = 0
+        self.total = 0            # amostras recebidas desde o inicio
+        self.last = None          # ultimo resultado (bytes de vib_edge_metrics_t)
+        self.recent = np.zeros((0, 3), dtype="<i2")  # ultimas amostras, para snapshots
 
     def _make(self) -> None:
         n = int.from_bytes(self.cfg[2:4], "little")
@@ -217,6 +220,8 @@ class _VirtualEdge:
 
     def feed(self, counts: np.ndarray, ts: int) -> bytes:
         self._buf = np.concatenate([self._buf, counts])[-self.n:]
+        self.recent = np.concatenate([self.recent, counts])[-2048:]
+        self.total += counts.shape[0]
         self._since += counts.shape[0]
         if not self.cfg[1] or self._buf.shape[0] < self.n or self._since < self.n // 2:
             return b""
@@ -228,6 +233,7 @@ class _VirtualEdge:
         outputs, state = self.cfg[6], m[6]
         if outputs & 0x02 and state == 2:
             m[7] |= 0x08  # saida de parada ativa
+        self.last = bytes(m)
         return encode_packet(PKT_METRICS, self.node_id, bytes(m), timestamp_us=ts, odr_hz=0, sensor_type=0)
 
     def command(self, pkt: Packet) -> bytes | None:
@@ -266,3 +272,157 @@ class _VirtualEdge:
             status = 3
         ack = bytes([cmd, status]) + pkt.seq.to_bytes(2, "little")
         return encode_packet(PKT_ACK, self.node_id, ack, odr_hz=0, sensor_type=0)
+
+
+class SimulatedEsp32(threading.Thread):
+    """Um ESP32 com os DOIS mancais, como no hardware final.
+
+    link="usb": entrega os pacotes (DATA continuo, STATUS, METRICS, respostas) como
+                uma porta serial faria.
+    link="can": fala numa rede CAN virtual do python-can (canal can_channel), com
+                os mesmos IDs, frames de STATUS, stream, bulk e snapshots do firmware.
+    A analise local usa o mesmo codigo C do firmware (precisa de compilador C).
+    """
+
+    def __init__(self, on_packet: PacketCallback | None = None, *, link: str = "usb",
+                 sensors: tuple[str, str] = ("lsm6ds3", "lsm6ds3"), rpm: float = 1770.0,
+                 fault_after_s: float = 0.0, can_channel: str = "vib-sim", can_base: int = 0x300,
+                 metrics_div: int = 2, edge: bool = True):
+        super().__init__(daemon=True, name=f"sim-esp32-{link}")
+        self.link = link
+        self.on_packet = on_packet
+        self.port = "SIM-ESP32" if link == "usb" else f"SIM-ESP32 (CAN {can_channel})"
+        self.chs = [SimulatedSource(nid, None, rpm=rpm, sensor=s, edge=edge,
+                                    fault_after_s=fault_after_s if nid == 1 else 0.0)
+                    for nid, s in zip((1, 2), sensors)]
+        self.parser = StreamParser()
+        self.can_channel = can_channel
+        self.base = can_base
+        self.metrics_div = metrics_div
+        self._stop = threading.Event()
+        self._replies: queue.Queue[bytes] = queue.Queue()
+        self._cmd_parser = StreamParser(accept=COMMAND_TYPES)
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    # ---- comandos (USB: chamado pelo hub; CAN: chegam pela rede)
+    def send(self, data: bytes) -> bool:
+        for pkt in self._cmd_parser.feed(data):
+            self._command(pkt)
+        return True
+
+    def _command(self, pkt: Packet) -> None:
+        if pkt.type == 0x87:  # SNAPSHOT
+            self._snapshot_req.put(pkt)
+            return
+        targets = [c for c in self.chs if pkt.node_id in (0, c.node_id)]
+        for i, c in enumerate(targets):
+            if c.edge is None:
+                continue
+            reply = c.edge.command(pkt)
+            if reply and (i == 0 or pkt.type not in (0x85,)):
+                self._replies.put(reply)
+
+    def _snapshot(self, pkt: Packet) -> list[bytes]:
+        node = pkt.node_id or 1
+        n = int.from_bytes(pkt.payload[:2], "little") if len(pkt.payload) >= 2 else 2048
+        ch = next((c for c in self.chs if c.node_id == node), None)
+        ok = ch is not None and ch.edge is not None and ch.edge.recent.shape[0] >= n and 0 < n <= 2048
+        ack = encode_packet(PKT_ACK, node, bytes([0x87, 0 if ok else 5]) + pkt.seq.to_bytes(2, "little"),
+                            odr_hz=0, sensor_type=0)
+        if not ok:
+            return [ack, b""]
+        e = ch.edge
+        data = encode_packet(PKT_DATA, node, e.recent[-n:].tobytes(), first_sample=e.total - n,
+                             timestamp_us=int(e.total / ch.fs * 1e6), full_scale_g=ch.fs_g,
+                             odr_hz=int(ch.fs), sensor_type=ch.sensor.code)
+        return [ack, data]
+
+    # ---- laco principal
+    def run(self) -> None:
+        self._snapshot_req: queue.Queue[Packet] = queue.Queue()
+        bus = None
+        if self.link == "can":
+            import can
+
+            bus = can.Bus(interface="virtual", channel=self.can_channel, receive_own_messages=False)
+        bulk = b""
+        t0 = time.monotonic()
+        first = {c.node_id: 0 for c in self.chs}
+        count = {c.node_id: 0 for c in self.chs}
+        next_hb = next_status = t0
+        try:
+            while not self._stop.is_set():
+                now = time.monotonic()
+                out = b""      # STREAM (eventos) / bytes da "USB"
+                for c in self.chs:
+                    while first[c.node_id] + c.block <= (now - t0) * c.fs:
+                        counts = c.make_block(first[c.node_id])
+                        ts = int((first[c.node_id] + c.block) / c.fs * 1e6)
+                        if self.link == "usb":
+                            out += encode_packet(PKT_DATA, c.node_id, counts.tobytes(), first_sample=first[c.node_id],
+                                                 timestamp_us=ts, full_scale_g=c.fs_g, odr_hz=int(c.fs),
+                                                 sensor_type=c.sensor.code)
+                        if c.edge is not None:
+                            m = c.edge.feed(counts, ts)
+                            if m:
+                                count[c.node_id] += 1
+                                if self.link == "usb" or count[c.node_id] % self.metrics_div == 0:
+                                    out += m
+                        first[c.node_id] += c.block
+                if now >= next_hb:
+                    for c in self.chs:
+                        chip = {1: 0x69, 2: 0x6A, 3: 0xD1, 4: 0xEA}[c.sensor.code]
+                        st = STATUS.pack(0, 0, 0, int((now - t0) * 1000), c.block, c.block * 3, chip,
+                                         c.sensor.code, c.sensor.bandwidth_hz)
+                        out += encode_packet(PKT_STATUS, c.node_id, st, full_scale_g=c.fs_g, odr_hz=int(c.fs),
+                                             sensor_type=c.sensor.code)
+                    next_hb = now + 1.0
+                if bus is not None:  # comandos pela rede
+                    while (msg := bus.recv(timeout=0)) is not None:
+                        if msg.arbitration_id == self.base + 0xD:
+                            self.send(bytes(msg.data))
+                while not self._snapshot_req.empty():
+                    req = self._snapshot_req.get_nowait()
+                    if bulk:  # ainda enviando o anterior: como o firmware, responde "indisponivel"
+                        out += encode_packet(PKT_ACK, req.node_id or 1,
+                                             bytes([0x87, 5]) + req.seq.to_bytes(2, "little"), odr_hz=0, sensor_type=0)
+                        continue
+                    ack, data = self._snapshot(req)
+                    out += ack
+                    if self.link == "can":
+                        bulk = data
+                    else:
+                        out += data
+                while not self._replies.empty():
+                    out += self._replies.get_nowait()
+
+                if bus is None:
+                    for pkt in self.parser.feed(out):
+                        self.on_packet(pkt, self.port)
+                else:
+                    import can
+
+                    send = lambda cid, d: bus.send(can.Message(arbitration_id=cid, data=d,  # noqa: E731
+                                                               is_extended_id=False))
+                    if now >= next_status:
+                        from .canbus import encode_status
+                        from .edge import EdgeMetrics
+
+                        for c in self.chs:
+                            last = c.edge.last if c.edge is not None else None
+                            send(self.base + c.node_id - 1,
+                                 encode_status(EdgeMetrics.from_bytes(last) if last else None))
+                        next_status = now + 0.1
+                    for i in range(0, len(out), 8):
+                        send(self.base + 0xC, out[i:i + 8])
+                    for _ in range(60):  # snapshot aos poucos (~1500 frames/s)
+                        if not bulk:
+                            break
+                        send(self.base + 0xF, bulk[:8])
+                        bulk = bulk[8:]
+                self._stop.wait(0.04)
+        finally:
+            if bus is not None:
+                bus.shutdown()

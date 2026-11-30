@@ -19,7 +19,7 @@ Little-endian. Cabeçalho de 26 bytes + payload + CRC16.
 | 12 | 8 | timestamp_us  | `esp_timer` no início da leitura da FIFO (≈ última amostra do bloco) |
 | 20 | 4 | first_sample  | índice global da 1ª amostra do bloco (detecta perdas) |
 | 24 | 2 | odr_hz        | taxa nominal do sensor: 6660, 1600 ou 4500 |
-| 26 | N | payload       | DATA: N/6 × {int16 x, y, z}; STATUS: 24 bytes |
+| 26 | N | payload       | DATA: N/6 × {int16 x, y, z}; STATUS: 24 bytes (N ≤ 12288) |
 | 26+N | 2 | crc16       | CRC-16/CCITT-FALSE sobre bytes `[2, 26+N)` |
 
 Conversão: `aceleração[g] = contagem × full_scale_g / 32768`.
@@ -41,11 +41,19 @@ sensor_type u8, bandwidth_hz u16` (banda de −3 dB do acelerômetro na configur
 | 0x84 RESET_ALARM | PC→ESP32 | — (rearma a parada travada) |
 | 0x85 GET_CONFIG | PC→ESP32 | — (resposta: CONFIG) |
 | 0x86 TEST_OUTPUT | PC→ESP32 | `u8`: 1 = buzzer por 1 s, 2 = saída de parada por 2 s |
+| 0x87 SNAPSHOT | PC→ESP32 | `u16` n (≤ 2048): resposta = ACK + um pacote DATA com as últimas n amostras do mancal (usado pela CAN) |
 
-No comando, `node_id` = 1 ou 2 faz só aquele mancal executar; 0 = qualquer um. Os demais campos do
+No comando, `node_id` = 1 ou 2 faz só aquele mancal executar; 0 = os dois. Um ESP32 atende os mancais 1 e 2:
+cada pacote de dados, STATUS e METRICS leva o `node_id` do mancal a que se refere. Os demais campos do
 cabeçalho vão zerados. As estruturas estão em `vib_protocol.h` e espelhadas em `pc/vibmon/edge.py`.
 
-Banda: no pior caso (LSM6DS3) 6660 amostras/s × 6 B ≈ 40 kB/s por mancal (+0,5 % de cabeçalho);
-921 600 bps (≈92 kB/s) dá folga de 2×. BMI160 e ICM-20948 geram menos dados.
+## Pela rede CAN
+
+Os mesmos pacotes viajam quebrados em pedaços de 8 bytes (um frame por pedaço, na ordem): METRICS,
+STATUS, ACK e CONFIG no ID base+0xC, comandos no base+0xD e snapshots (DATA) no base+0xF. Além disso,
+há o frame de STATUS de 8 bytes de cada mancal (base+0x0/0x1). Detalhes em [`CAN.md`](CAN.md).
+
+Banda: no pior caso (LSM6DS3) 6660 amostras/s × 6 B ≈ 40 kB/s por mancal, ~80 kB/s para os dois
+(+0,5 % de cabeçalho). Por isso a USB usa 2 Mbaud (≈200 kB/s). BMI160 e ICM-20948 geram menos dados.
 
 A conversão `contagem × full_scale_g / 32768` vale para os quatro sensores (ex.: ±8 g = 4096 LSB/g).

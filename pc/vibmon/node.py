@@ -45,6 +45,8 @@ class NodeState:
         self._fs_hist: deque[tuple[int, int]] = deque(maxlen=200)  # (t_us, indice da ultima amostra)
         self.stats = LinkStats()
         self.edge = None              # ultimo edge.EdgeMetrics recebido do ESP32
+        self.can_status = None        # ultimo canbus.CanStatus (frame de 8 bytes da rede CAN)
+        self.snapshot_mode = False    # dados chegam em snapshots (CAN): lacunas sao esperadas
         self.edge_rx = 0.0
         self.replies: deque[Packet] = deque(maxlen=20)  # ACK / CONFIG do ESP32
 
@@ -62,6 +64,11 @@ class NodeState:
             st.status = pkt.status()
             if pkt.sensor_type:
                 self.sensor_type = pkt.sensor_type
+            if pkt.odr_hz and float(pkt.odr_hz) != self.fs_nominal:
+                self.fs_nominal = float(pkt.odr_hz)
+                self._fs_hist.clear()
+            if pkt.full_scale_g:
+                self.full_scale_g = pkt.full_scale_g
             return
         if pkt.type == PKT_METRICS:
             from .edge import EdgeMetrics
@@ -85,7 +92,7 @@ class NodeState:
             st.overrun_flags += 1
         if pkt.flags & FLAG_BLOCK_DROP:
             st.drop_flags += 1
-        if self._expected is not None:
+        if self._expected is not None and not self.snapshot_mode:
             lost = (pkt.first_sample - self._expected) & 0xFFFFFFFF
             if 0 < lost < 0x80000000:
                 st.lost_samples += lost

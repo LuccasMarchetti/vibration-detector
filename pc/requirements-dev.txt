@@ -1,2 +1,3 @@
 -r requirements.txt
 pytest>=8
+cantools>=39       # so para validar docs/vibration.dbc nos testes

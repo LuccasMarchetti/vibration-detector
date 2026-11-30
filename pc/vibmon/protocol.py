@@ -19,7 +19,7 @@ PKT_METRICS = 3   # resultado da FFT/alarmes feitos no ESP32 (ver edge.py)
 PKT_CONFIG = 4    # resposta a GET_CONFIG
 PKT_ACK = 5       # confirmacao de comando
 DEVICE_TYPES = frozenset({PKT_DATA, PKT_STATUS, PKT_METRICS, PKT_CONFIG, PKT_ACK})
-COMMAND_TYPES = frozenset(range(0x81, 0x87))
+COMMAND_TYPES = frozenset(range(0x81, 0x88))  # 0x81..0x87 (ver edge.py)
 
 FLAG_FIFO_OVERRUN = 0x01
 FLAG_BLOCK_DROP = 0x02
@@ -29,7 +29,7 @@ FLAG_BLOCK_DROP = 0x02
 HEADER = struct.Struct("<2sBBBBBBHHQIH")
 HEADER_SIZE = HEADER.size  # 26
 CRC_SIZE = 2
-MAX_PAYLOAD = 8192
+MAX_PAYLOAD = 12288  # = VIB_MAX_PAYLOAD (snapshot de 2048 amostras XYZ)
 
 # fifo_overruns, block_drops, packets_sent, uptime_ms, wtm_samples, max_fifo_words,
 # who_am_i, sensor_type, bandwidth_hz

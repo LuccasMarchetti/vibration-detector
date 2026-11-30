@@ -134,6 +134,10 @@ class NodePanel(QtWidgets.QGroupBox):
             extra = "<br>" + ", ".join(m.active_rules)
         if m.silenced:
             extra += " · buzzer silenciado"
+        cs = node.can_status
+        if cs is not None:  # o que os outros nos da rede (ex. driver do motor) estao vendo
+            extra += f"<br><span style='color:{INK2}'>frame CAN de status: {cs.state_text}" + (
+                " · parada ativa" if cs.trip_output_active else "") + "</span>"
         self.edge.setText(f"<span style='color:{STATUS[level]}'>{icon}</span> ESP32: <b>{m.state_text}</b> · "
                           + " · ".join(parts) + extra)
 
@@ -415,6 +419,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 p = node.replies.popleft()
                 if p.type == PKT_ACK:
                     cmd, st, _ = edgeproto.parse_ack(p)
+                    if cmd == edgeproto.CMD_SNAPSHOT:
+                        continue  # pedidos automaticos da CAN: nao poluir a barra de status
                     self.statusBar().showMessage(f"Mancal {nid}: {CMD_NAMES.get(cmd, hex(cmd))} → "
                                                  f"{ACK_TEXT.get(st, st)}", 6000)
                 elif p.type == PKT_CONFIG:
@@ -516,6 +522,10 @@ class MainWindow(QtWidgets.QMainWindow):
         for nid, node in self.hub.nodes.items():
             if not node.online():
                 continue
+            if node.snapshot_mode:
+                self.statusBar().showMessage(
+                    f"Mancal {nid}: pela CAN só chegam snapshots — capture a baseline com o ESP32 na USB", 10000)
+                continue
             fs = node.fs_estimate()
             data = node.latest(int(secs * fs))
             try:
@@ -585,9 +595,10 @@ class MainWindow(QtWidgets.QMainWindow):
             panel.sensor.setText(f"sensor: <b>{node.sensor_name}</b> · {node.fs_nominal:.0f} Hz · "
                                  f"banda {node.bandwidth_hz:.0f} Hz · ±{node.full_scale_g} g")
             panel.show_edge(node, unit)
+            lost = "snapshots pela CAN" if node.snapshot_mode else f"perdidas {st.lost_samples}"
             panel.link.setText(
                 f"porta {st.port or '—'} · fs≈{node.fs_estimate():.0f} Hz · "
-                f"pacotes {st.packets} · CRC {st.crc_errors} · perdidas {st.lost_samples} · "
+                f"pacotes {st.packets} · CRC {st.crc_errors} · {lost} · "
                 f"overrun {info.get('fifo_overruns', 0)} · drops {info.get('block_drops', 0)}")
             nb = base.nodes.get(nid) if base else None
             show_base = nb is not None and self.ck_base.isChecked()
@@ -611,7 +622,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.bw_lines[nid].setValue(bw)
             self.bw_lines[nid].setVisible(bw < 0.95 * node.fs_nominal / 2)
 
-            res = analyze(node, n, win, unit)
+            # pela CAN so ha trechos continuos do tamanho do snapshot (2048 amostras)
+            limit = self.hub.contiguous_limit(nid)
+            res = analyze(node, min(n, limit) if limit else n, win, unit)
             if res is None:
                 panel.set_status("acumulando amostras…", "warning")
                 continue
